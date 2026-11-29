@@ -4,6 +4,9 @@ export const PIERCE_APPROVED_RESOURCES = Object.freeze({
   palomar_architectural_drafting: Object.freeze({
     name: "Palomar College",
     url: "https://www.palomar.edu/architecture/two-year-architecture-course-plan/",
+    email: "admissions@palomar.edu",
+    phone: "+1 760-744-1150 ext. 2164",
+    contactUrl: "https://www.palomar.edu/enrollmentservices/general-information/",
     description: "A San Diego County community college offering an Architectural Drafting Certificate of Achievement.",
     eligibility: "Confirm current course availability, scheduling, and requirements with Palomar College.",
     categories: ["architecture", "architectural drafting", "architectural drafting certificate"],

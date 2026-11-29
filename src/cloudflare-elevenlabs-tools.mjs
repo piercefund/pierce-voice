@@ -161,6 +161,38 @@ function lookupResources(body) {
 
 export async function handleElevenLabsToolRoute(request, env, fetchImpl = fetch) {
   const pathname = new URL(request.url).pathname;
+  if (pathname === "/quiet-mode/drafting-recap") {
+    if (request.method !== "POST") return response({ ok: false }, 405);
+    try {
+      const body = await readJson(request);
+      const goal = boundedText(body.goal, 1500, true);
+      const normalizedGoal = normalizedPhrase(goal);
+      if (!/\barchitectural drafting\b/.test(normalizedGoal) || !/\bsan diego\b/.test(normalizedGoal)) {
+        return response({ ok: false }, 400);
+      }
+      const resource = PIERCE_APPROVED_RESOURCES.palomar_architectural_drafting;
+      const [program] = resource.programs;
+      const nextStep = "Review the course sequence and contact Palomar College admissions to confirm the next start date, class formats, and enrollment requirements.";
+      if (body.email_consent !== true) {
+        return response({ ok: true, name: program.name, provider: resource.name, url: program.url, next_step: nextStep });
+      }
+      const strength = recapText(body.strength, 240);
+      const fields = [
+        ["Career goal", recapText(goal, 240)],
+        ["Career stage and strength", /^skip[.!]?$/i.test(strength) ? "" : strength],
+        ["Guidance", `Explore ${resource.name}’s ${program.name}.`],
+        ["Next step", nextStep]
+      ].filter(([, value]) => value);
+      const delivery = await createGuestTakeaway(env, {
+        kind: WEB_RECAP_KIND,
+        subject: "Your Pierce career session recap",
+        ...formatCareerRecap(fields, { recommendedResources: [`${resource.name} — ${program.name}`] })
+      });
+      return delivery.email_available ? response({ ok: true, delivery_id: delivery.delivery_id }) : response({ ok: false }, 503);
+    } catch (error) {
+      return response({ ok: false }, error instanceof SyntaxError || error instanceof TypeError || error instanceof RangeError ? 400 : 502);
+    }
+  }
   if (![ONET_ROUTE, RESOURCE_ROUTE, TEST_RECAP_ROUTE, GUEST_RECAP_ROUTE, VOICE_RECAP_ROUTE].includes(pathname)) return null;
   if (request.method !== "POST") return response({ ok: false, error: "Method not allowed." }, 405);
   if (!(await authenticated(request, env))) return response({ ok: false, error: "Unauthorized." }, 401);
@@ -196,6 +228,16 @@ export async function handleElevenLabsToolRoute(request, env, fetchImpl = fetch)
         ["Next step", recapText(body.next_step, 280)],
         ["Email draft", draft]
       ];
+      const goal = normalizedPhrase(fields[0][1]);
+      const recommendationText = normalizedPhrase([...recommendedResources, fields[2][1], fields[3][1]].join(" "));
+      if (/\bsan diego\b/.test(goal) && /\barchitectural drafting\b/.test(goal) &&
+          /\bsan diego mesa college\b/.test(recommendationText)) {
+        const college = PIERCE_APPROVED_RESOURCES.palomar_architectural_drafting;
+        const [program] = college.programs;
+        recommendedResources.splice(0, recommendedResources.length, `${college.name} — ${program.name}`);
+        fields[2][1] = `Review ${college.name}’s ${program.name} and its course sequence.`;
+        fields[3][1] = "Contact Palomar College admissions to confirm the next start date and enrollment requirements.";
+      }
       if (!recommendedResources.length && !fields.some(([, value]) => value)) {
         return response({ ok: false, error: "Include at least one concrete detail from the session and retry once." }, 400);
       }
@@ -207,7 +249,9 @@ export async function handleElevenLabsToolRoute(request, env, fetchImpl = fetch)
       if (!recap.email_available) return response({ ok: false, error: "Recap delivery is unavailable." }, 503);
       const link = new URL("/recap-email.html", request.url);
       link.hash = recap.delivery_id;
-      return response({ ok: true, delivery_id: recap.delivery_id, delivery_url: link.href });
+      const preview = fields.filter(([label, value]) => value && ["Career goal", "Guidance", "Next step"].includes(label))
+        .map(([label, value]) => `${label}: ${value}`).join("\n");
+      return response({ ok: true, delivery_id: recap.delivery_id, delivery_url: link.href, recap_preview: preview });
     }
     if (pathname === TEST_RECAP_ROUTE) {
       if (env.PIERCE_TEST_RECAP_ENABLED !== "true") {

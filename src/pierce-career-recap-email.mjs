@@ -35,7 +35,7 @@ function matchRecommendation(value) {
     ["Website", resource.url, resource.url],
     ...(program ? [["Program", program.name, program.url]] : []),
     ...(resource.email ? [["Email", resource.email, `mailto:${resource.email}`]] : []),
-    ...(resource.phone ? [["Phone", resource.phone, `tel:${resource.phone.replace(/[^+\d]/g, "")}`]] : []),
+    ...(resource.phone ? [["Phone", resource.phone, `tel:${resource.phone.split(/\s+ext\.?\s*/i).map((part) => part.replace(/[^+\d]/g, "")).join(";ext=")}`]] : []),
     ...(resource.contactUrl ? [["Contact information", resource.contactUrl, resource.contactUrl]] : [])
   ];
   return { resource, program, contact };
