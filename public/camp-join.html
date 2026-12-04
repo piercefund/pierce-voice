@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Pierce Camp</title>
+  <link rel="icon" href="/pierce-favicon-32.png" type="image/png">
+  <link rel="stylesheet" href="/camp-join.css">
+  <script src="/camp-join.js" defer></script>
+</head>
+<body>
+  <main class="camp-card">
+    <img class="logo" src="/pierce-logo-horizontal.svg" alt="Pierce">
+    <p class="eyebrow">PIERCE CAMP</p>
+    <h1>Join a small peer check-in</h1>
+    <p class="intro">Meet online each week for 15–20 minutes with two or three people who share a similar location, career stage, and industry. Listen, share a recent challenge, and name one thing you’ll work on.</p>
+    <section class="details" aria-labelledby="detailsTitle">
+      <h2 id="detailsTitle">How the group works</h2>
+      <p><strong>Weekly check-in:</strong> <span id="checkInTime">12 Noon Pacific</span></p>
+      <p><strong>Group rules:</strong> Listen with Grace, Speak with Humility, No Shaming.</p>
+      <p>You’ll hear from Pierce when your group is matched. You can leave the waiting pool at any time.</p>
+    </section>
+    <p id="status" class="status" role="status" aria-live="polite">Loading your session details…</p>
+    <form id="campForm" hidden>
+      <h2>Review your details</h2>
+      <p>These details came from your Pierce session. Correct anything that needs an update.</p>
+      <label>First name<input name="first_name" autocomplete="given-name" maxlength="60" required></label>
+      <label>Email<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+      <label>Location<input name="location" autocomplete="address-level2" maxlength="240" required></label>
+      <label>Career stage<input name="stage_of_career" maxlength="120" placeholder="Exploring, training, entering a field, or changing careers" required></label>
+      <label>Industry<input name="industry" maxlength="120" required></label>
+      <label>Vetted resource from Pierce<input name="vetted_resource" maxlength="240" required></label>
+      <label>Your goal<input name="goal" maxlength="240" required></label>
+      <p id="rulesAgreement" class="agreement">Selecting “Confirm and join” means you agree to the group rules: Listen with Grace, Speak with Humility, No Shaming.</p>
+      <button id="joinButton" type="submit">Confirm and join</button>
+    </form>
+    <button id="optOutButton" class="secondary" type="button" hidden>Opt out of Pierce Camp</button>
+    <p class="privacy">Your first name, email, location, career stage, industry, goal, and one vetted resource are stored in Pierce’s private R2 records and shared in a structured issue in the private Pierce Voice GitHub repository with the Camp manager. Pierce does not store session audio or full transcripts in Camp records.</p>
+    <p class="support">Need help? Email <a href="mailto:voice@pierce.fund">voice@pierce.fund</a>.</p>
+  </main>
+</body>
+</html>

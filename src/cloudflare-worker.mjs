@@ -1,4 +1,5 @@
 import { handleBookingRoute } from "./cloudflare-booking.mjs";
+import { handleCampRoute } from "./cloudflare-camp.mjs";
 import { sendGmail } from "./cloudflare-google-api.mjs";
 
 let WorkerEntrypoint = class {};
@@ -317,6 +318,9 @@ export async function handleRequest(request, env, ctx = null) {
 
   const customLlmResponse = await handleCustomLlmRoute(request, env);
   if (customLlmResponse) return customLlmResponse;
+
+  const campResponse = await handleCampRoute(request, env);
+  if (campResponse) return campResponse;
 
   const elevenLabsToolResponse = await handleElevenLabsToolRoute(request, env);
   if (elevenLabsToolResponse) return elevenLabsToolResponse;

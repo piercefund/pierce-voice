@@ -1,4 +1,5 @@
 const tokenCache = new Map();
+const OWNER_TIMEZONE = "America/Los_Angeles";
 
 export class GoogleApiError extends Error {
   constructor(reason, message, status = 502) {
@@ -152,6 +153,47 @@ export async function createMentorCalendarBooking(env, booking) {
     created = await googleRequest(env, base,
       `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(id)}`);
     if (created.extendedProperties?.private?.pierceMentorBookingId !== booking.booking_id) throw error;
+  }
+  return { event_id: created.id || id, event_url: created.htmlLink || "", invite_sent: true };
+}
+
+export async function createPierceCampCalendarInvite(env, booking) {
+  const calendarId = env.GOOGLE_CALENDAR_ID || "primary";
+  const base = env.GOOGLE_CALENDAR_API_BASE || "https://www.googleapis.com/calendar/v3";
+  const id = await eventId(booking.event_id);
+  const peers = (booking.peer_first_names || []).map((name) => String(name || "").replace(/[\r\n\t]+/g, " ").trim()).join(", ");
+  const meetUrl = String(booking.meet_url || "");
+  const event = {
+    id,
+    summary: "Pierce Camp weekly check-in",
+    description: [
+      "A 15–20 minute peer check-in with Pierce Camp.",
+      `Peers: ${peers}`,
+      `Google Meet: ${meetUrl}`,
+      "Prepare to share who you are, one recent challenge, and what you will work on.",
+      "Group rules: Listen with Grace, Speak with Humility, No Shaming."
+    ].join("\n"),
+    location: meetUrl,
+    start: { dateTime: `${booking.date}T12:00:00${pacificOffset(booking.date)}`, timeZone: OWNER_TIMEZONE },
+    end: { dateTime: `${booking.date}T12:20:00${pacificOffset(booking.date)}`, timeZone: OWNER_TIMEZONE },
+    recurrence: ["RRULE:FREQ=WEEKLY"],
+    attendees: [{ email: booking.guest.email, displayName: booking.guest.first_name, responseStatus: "needsAction" }],
+    guestsCanInviteOthers: false,
+    guestsCanModify: false,
+    reminders: { useDefault: true },
+    transparency: "opaque",
+    extendedProperties: { private: { pierceCampEventId: booking.event_id } }
+  };
+  let created;
+  try {
+    created = await googleRequest(env, base,
+      `/calendars/${encodeURIComponent(calendarId)}/events?sendUpdates=all&conferenceDataVersion=0`,
+      { method: "POST", body: JSON.stringify(event) });
+  } catch (error) {
+    if (error.reason !== "google_calendar_duplicate") throw error;
+    created = await googleRequest(env, base,
+      `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(id)}`);
+    if (created.extendedProperties?.private?.pierceCampEventId !== booking.event_id) throw error;
   }
   return { event_id: created.id || id, event_url: created.htmlLink || "", invite_sent: true };
 }

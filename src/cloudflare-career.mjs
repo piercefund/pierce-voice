@@ -12,6 +12,7 @@ import {
 } from "./cloudflare-booking.mjs";
 import { googleConfigured, sendGmail } from "./cloudflare-google-api.mjs";
 import { createGuestTakeaway } from "./cloudflare-guest-takeaway.mjs";
+import { createCampOffer, handleCampRoute } from "./cloudflare-camp.mjs";
 import { queueHubspotSync } from "./cloudflare-hubspot.mjs";
 import { PIERCE_APPROVED_RESOURCES } from "./pierce-approved-resources.mjs";
 import {
@@ -145,7 +146,7 @@ function firstName(name) {
   return String(name || "").trim().split(/\s+/)[0] || "there";
 }
 
-function followUpBody(session) {
+function followUpBody(session, campUrl = "") {
   return [
     `Hi ${firstName(session.guest.name)},`,
     "",
@@ -170,13 +171,14 @@ function followUpBody(session) {
     `${session.next_step.action} by ${session.next_step.target_date}.`,
     "",
     ...sanDiegoWorkforceEmailLines(session.discovery?.guest_city),
+    ...(campUrl ? ["", "Pierce Camp", "Join a weekly 15–20 minute check-in with two or three peers. Group rules: Listen with Grace, Speak with Humility, No Shaming.", `Review or join: ${campUrl}`] : []),
     "Keep going.",
     "",
     "Pierce"
   ].join("\n");
 }
 
-function careerTakeaway(session) {
+function careerTakeaway(session, campUrl = "") {
   const items = [
     { label: "Your goal", title: session.discovery.useful_outcome },
     {
@@ -211,6 +213,12 @@ function careerTakeaway(session) {
       url: SAN_DIEGO_WORKFORCE_UPDATES.url
     });
   }
+  if (campUrl) items.push({
+    label: "Pierce Camp",
+    title: "Join a weekly 15–20 minute check-in with two or three peers.",
+    detail: "Group rules: Listen with Grace, Speak with Humility, No Shaming.",
+    url: campUrl
+  });
   return {
     kind: "summary",
     eyebrow: "YOUR CAREER SESSION SUMMARY",
@@ -263,13 +271,17 @@ async function completeCareer(request, env) {
     guest_city: compactText(body.guest_city, 160),
     useful_outcome: compactText(body.useful_outcome),
     career_direction: compactText(body.career_direction),
+    career_stage: compactText(body.career_stage, 120),
+    industry: compactText(body.industry, 120),
     strengths_experience: compactText(body.strengths_experience),
     primary_challenge: compactText(body.primary_challenge)
   };
   const nextStep = { action: compactText(body.next_step), target_date: normalizeDate(body.next_step_target_date), confirmed: body.next_step_confirmed === true };
   const missing = [];
   if (!bookingId) missing.push("booking_request_id");
-  for (const [key, value] of Object.entries(discovery)) if (!value) missing.push(key);
+  for (const [key, value] of Object.entries(discovery)) {
+    if (!value && (body.camp_opt_in === true || !["career_stage", "industry"].includes(key))) missing.push(key);
+  }
   if (!event.name) missing.push("recommended_event.name");
   if (!["online", "in_person"].includes(event.format)) missing.push("recommended_event.format");
   if (!event.reason) missing.push("recommended_event.reason");
@@ -334,11 +346,38 @@ async function completeCareer(request, env) {
   let emailSent = false;
   let emailQueued = false;
   let emailId = "";
+  const campOffer = await createCampOffer(env, saved);
+  let campJoin = { ok: false, reason: "not_requested" };
+  if (body.camp_opt_in === true && campOffer.ok) {
+    const joinResponse = await handleCampRoute(new Request("https://pierce.internal/camp/join/confirm", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        token: campOffer.token,
+        first_name: String(saved.guest?.name || "").trim().split(/\s+/)[0],
+        email: saved.guest?.email,
+        location: saved.discovery?.guest_city,
+        stage_of_career: saved.discovery?.career_stage,
+        industry: saved.discovery?.industry,
+        vetted_resource: saved.resource?.name,
+        goal: saved.discovery?.useful_outcome || saved.discovery?.career_direction,
+        rules_confirmed: true
+      })
+    }), env);
+    campJoin = joinResponse ? await joinResponse.json() : campJoin;
+  }
+  const sessionWithCamp = {
+    ...saved,
+    ...(campOffer.url ? { pierce_camp_offer_url: campOffer.url } : {}),
+    ...(campJoin.ok ? { camp_enrollment: { status: campJoin.status, opt_in_at: new Date().toISOString() } } : {})
+  };
   if (body.email_consent === true && googleConfigured(env)) {
     emailId = recordId("EML");
     let delivery;
     try {
-      const result = await sendGmail(env, { to: saved.guest.email, subject: saved.email_subject, body: followUpBody(saved) });
+      const recapBody = followUpBody(sessionWithCamp, campOffer.url);
+      const campStatusLine = campJoin.ok ? "\n\nCamp status\nYou’re in the Pierce Camp waiting pool." : "";
+      const result = await sendGmail(env, { to: saved.guest.email, subject: saved.email_subject, body: `${recapBody}${campStatusLine}` });
       emailSent = true;
       delivery = { record_type: "email_delivery", email_id: emailId, session_id: saved.session_id,
         booking_request_id: saved.booking_request_id, created_at: new Date().toISOString(), status: "sent",
@@ -356,7 +395,7 @@ async function completeCareer(request, env) {
     ? await createGuestTakeaway(env, {
         kind: "career_session_summary",
         subject: saved.email_subject,
-        body: followUpBody(saved)
+        body: followUpBody(sessionWithCamp, campOffer.url)
       })
     : { delivery_id: "", email_available: false };
   return json({
@@ -366,7 +405,10 @@ async function completeCareer(request, env) {
     next_step_target_date: saved.next_step.target_date, email_subject: saved.email_subject,
     subject_topic: saved.subject_topic, session_occurrence: saved.session_occurrence,
     session_occurrence_label: saved.session_occurrence_label, research_enhanced: false,
-    takeaway: careerTakeaway(saved), ...delivery, hubspot_sync: hubspotSync
+    takeaway: careerTakeaway(sessionWithCamp, campOffer.url), ...delivery,
+    pierce_camp: { offer_url: campOffer.url || "", requested: body.camp_opt_in === true,
+      joined: campJoin.ok === true, status: campJoin.status || "", reason: campJoin.ok ? "" : campJoin.reason || "" },
+    hubspot_sync: hubspotSync
   });
 }
 

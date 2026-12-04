@@ -1,0 +1,28 @@
+:root { color-scheme: light; font-family: Arial, sans-serif; color: #162432; background: #f4f7f8; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 28px 16px; }
+.camp-card { width: min(100%, 680px); margin: 0 auto; background: #fff; border: 1px solid #dce4e8; border-radius: 18px; padding: clamp(24px, 5vw, 44px); box-shadow: 0 14px 40px #14304412; }
+.logo { display: block; max-width: 168px; height: auto; margin-bottom: 34px; }
+.eyebrow { color: #267785; font-size: 12px; font-weight: 700; letter-spacing: .14em; margin: 0 0 10px; }
+h1 { font-size: clamp(28px, 5vw, 40px); line-height: 1.12; margin: 0 0 14px; }
+h2 { font-size: 18px; margin: 0 0 10px; }
+p { line-height: 1.55; }
+.intro { color: #425462; font-size: 17px; margin: 0 0 24px; }
+.details { background: #eef7f7; border-radius: 12px; padding: 20px; margin-bottom: 22px; }
+.details p { margin: 8px 0 0; }
+.status { min-height: 24px; font-weight: 700; color: #245a66; }
+form { border-top: 1px solid #e3e8eb; margin-top: 18px; padding-top: 24px; }
+form > p { margin: 0 0 18px; color: #52626d; }
+label:not(.agreement) { display: block; margin: 14px 0; font-weight: 700; font-size: 14px; }
+input:not([type="checkbox"]) { display: block; width: 100%; min-height: 46px; border: 1px solid #bccbd2; border-radius: 8px; padding: 10px 12px; margin-top: 6px; font: inherit; color: inherit; }
+input:focus { outline: 3px solid #a8dbe1; border-color: #267785; }
+.agreement { display: flex; align-items: flex-start; gap: 10px; font-weight: 600; line-height: 1.45; margin: 20px 0; }
+.agreement input { width: 20px; height: 20px; margin: 0; flex: none; }
+button { width: 100%; min-height: 48px; padding: 12px 18px; border: 0; border-radius: 8px; background: #176778; color: white; font: inherit; font-weight: 700; cursor: pointer; }
+button:hover { background: #125362; }
+button:disabled { cursor: wait; opacity: .65; }
+button.secondary { margin-top: 16px; background: transparent; color: #855247; border: 1px solid #bb9287; }
+.privacy, .support { color: #64727c; font-size: 13px; }
+.privacy { border-top: 1px solid #e3e8eb; margin-top: 28px; padding-top: 18px; }
+a { color: #176778; }
+[hidden] { display: none !important; }

@@ -775,6 +775,8 @@ test("phone career sessions wait for explicit email consent before saving or end
     guest_city: "San Diego, California",
     useful_outcome: "Choose a practical next step",
     career_direction: "Project coordination",
+    career_stage: "Exploring",
+    industry: "Project management",
     strengths_experience: "Organization and communication",
     primary_challenge: "Selecting the right training",
     mentor_connection_preference: "either",
@@ -802,7 +804,7 @@ test("phone career sessions wait for explicit email consent before saving or end
     event.type === "session.update" && event.session.tool_choice === "none"
   );
   assert.deepEqual(consentMode.session.tools, []);
-  assert.match(consentMode.session.instructions, /May I email a short summary/);
+  assert.match(consentMode.session.instructions, /Would you like to join Pierce Camp/);
 
   await call.handleSocketMessage(JSON.stringify({
     type: "response.created",
@@ -816,14 +818,14 @@ test("phone career sessions wait for explicit email consent before saving or end
     event.type === "session.update" && event.session.tools?.[0]?.name === "complete_career_session"
   );
   assert.equal(consentToolMode.session.tools.length, 1);
-  assert.deepEqual(consentToolMode.session.tools[0].parameters.required, ["email_consent"]);
+  assert.deepEqual(consentToolMode.session.tools[0].parameters.required, ["camp_opt_in", "email_consent"]);
   assert.equal(await bucket.get("pierce-data/career-session-summaries.jsonl"), null);
 
   await call.handleFunctionCall({
     call_id: "save-consented-summary",
     response_id: "response-email-answer",
     name: "complete_career_session",
-    arguments: JSON.stringify({ email_consent: true })
+    arguments: JSON.stringify({ camp_opt_in: false, email_consent: true })
   });
   const storedObject = await bucket.get("pierce-data/career-session-summaries.jsonl");
   const storedSummary = JSON.parse((await storedObject.text()).trim());

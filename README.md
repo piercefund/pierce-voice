@@ -200,6 +200,24 @@ After Pierce captures a check-in, ask Codex to complete the latest check-in. Cod
 
 Career follow-up email uses the same Google OAuth connection as Calendar and requires the Gmail API plus the `gmail.send` permission. After updating from an older connection, visit http://localhost:3000/calendar/connect and approve access again. Confirm http://localhost:3000/calendar/status reports both `"connected": true` and `"email_connected": true`.
 
+## Pierce Camp (Tasks 24–26)
+
+Career sessions offer Pierce Camp as an optional weekly 15–20 minute Google Meet check-in with two or three guests matched by location, career stage, and industry. Guests who opt in receive a one-link confirmation page. Camp records contain only the structured enrollment fields; raw audio and full transcripts are not sent to the Camp queue. The group uses three rules: Listen with Grace, Speak with Humility, and No Shaming.
+
+Camp enrollment is written to `PIERCE_DATA` and a GitHub Issue in the private `piercefund/pierce-camp-ops` repository, labeled `pierce camp`. The Worker checks repository privacy before any issue read or write and stops if the repository is public. The private Muse Space dashboard remains the manager's dashboard; the issue is the structured intake queue and is closed after the record is loaded there.
+
+Configure these Worker secrets and variables before enabling Camp:
+
+- `PIERCE_CAMP_GITHUB_TOKEN`: fine-grained token for the private repository with Issues read/write and Metadata read access.
+- `PIERCE_CAMP_GITHUB_WEBHOOK_SECRET`: random webhook signing secret.
+- `PIERCE_CAMP_GITHUB_ACTOR`: exact GitHub login authorized to post match comments and close intake issues.
+- `PIERCE_CAMP_GITHUB_REPOSITORY`: optional; defaults to `piercefund/pierce-camp-ops`.
+- `PIERCE_PUBLIC_BASE_URL`: optional; defaults to `https://voice.pierce.fund`.
+
+Configure a GitHub webhook to `https://voice.pierce.fund/webhooks/github/pierce-camp`, using the same signing secret and subscribing to `Issue comments` and `Issues`. A match comment must use these lines, with two or three first names total and one guest's name included: `Cohort members: Name, Name`; `Day: Tuesday`; `Time: 12 Noon Pacific`; `Google Meet: https://meet.google.com/...`. The Worker emails the guest and creates a weekly noon Pacific Calendar invitation with only that guest as an attendee. Google Calendar and Gmail OAuth credentials are needed for matching notifications; joining the waiting pool itself does not require Calendar credentials.
+
+Do not run a live enrollment until the repository privacy check passes and the required secrets, webhook, R2 binding, Gmail, and Calendar access are configured. Keep the Google Cloud Run service available as fallback until Task 6 verification is complete. Do not change Twilio voice configuration as part of Camp.
+
 When `HUBSPOT_SERVICE_KEY` is configured, every accepted booking automatically creates or updates the contact by confirmed email, adds an idempotent booking note with the Tourist journey stage, and records the HubSpot IDs in `work/hubspot-syncs.jsonl`. HubSpot errors never undo the booking or calendar invitation. `POST /hubspot/sync/latest-booking` remains available as a safe manual retry.
 
 After Pierce completes a career session, the calendar invitation stays unchanged. The guest receives the concise goal, SCORE mentor connection, event, resource, and confirmed next step by email when they approve it.
