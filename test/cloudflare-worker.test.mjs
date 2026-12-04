@@ -2070,6 +2070,60 @@ test("sends a consented career follow-up through Gmail and remembers delivery", 
   assert.equal(duplicate.email_sent, true);
 });
 
+test("rejects career completion when the recommended resource fails verification", async () => {
+  const env = testEnv({ PIERCE_DATA: new MockR2Bucket() });
+  const date = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  const bookingResponse = await handleRequest(jsonRequest("/booking/request", {
+    guest_name: "Gate Guest", guest_email: "gate@example.com", topic: "Architecture",
+    date, time: "10:00 AM", recording_consent: true, email_confirmed: true
+  }), env);
+  const booking = await bookingResponse.json();
+
+  const payload = {
+    booking_request_id: booking.request_id, guest_city: "Los Angeles, California",
+    useful_outcome: "Find a drafting program", career_direction: "Architectural drafting",
+    strengths_experience: "Drawing and detail work", primary_challenge: "Finding local training",
+    mentor_connection_preference: "online",
+    recommended_event: { name: "Data careers information session", format: "online", reason: "General orientation." },
+    resource_key: "palomar_architectural_drafting", next_step: "Call Palomar admissions",
+    next_step_target_date: date, next_step_confirmed: true, recording_consent: true, email_consent: true,
+    delivery_mode: "guest_takeaway"
+  };
+  const response = await handleRequest(jsonRequest("/career-session/complete", payload), env);
+  assert.equal(response.status, 400);
+  const body = await response.json();
+  assert.equal(body.reason, "unverified_recommendation");
+  assert.deepEqual(body.failures, ["location:guest_outside_service_area"]);
+});
+
+test("rejects career completion for an unknown resource key", async () => {
+  const env = testEnv({ PIERCE_DATA: new MockR2Bucket() });
+  const date = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  const bookingResponse = await handleRequest(jsonRequest("/booking/request", {
+    guest_name: "Gate Guest", guest_email: "gate@example.com", topic: "Architecture",
+    date, time: "10:00 AM", recording_consent: true, email_confirmed: true
+  }), env);
+  const booking = await bookingResponse.json();
+
+  const payload = {
+    booking_request_id: booking.request_id, guest_city: "San Diego, California",
+    useful_outcome: "Find a drafting program", career_direction: "Architectural drafting",
+    strengths_experience: "Drawing and detail work", primary_challenge: "Finding local training",
+    mentor_connection_preference: "online",
+    recommended_event: { name: "Data careers information session", format: "online", reason: "General orientation." },
+    resource_key: "not_a_resource", next_step: "Call admissions",
+    next_step_target_date: date, next_step_confirmed: true, recording_consent: true, email_consent: true,
+    delivery_mode: "guest_takeaway"
+  };
+  const response = await handleRequest(jsonRequest("/career-session/complete", payload), env);
+  assert.equal(response.status, 400);
+  const body = await response.json();
+  // An unknown key never reaches verification: the completeness check
+  // rejects it first as a missing resource_key.
+  assert.equal(body.reason, "incomplete_career_session");
+  assert.ok(body.missing_fields.includes("resource_key"));
+});
+
 test("requires the staging OpenAI secret for realtime sessions", async () => {
   const response = await handleRequest(
     new Request("https://staging.example/session", {

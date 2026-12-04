@@ -79,6 +79,7 @@ export const PIERCE_APPROVED_RESOURCES = Object.freeze({
       { name: "Work Readiness Program",
         url: "https://sbcssandiego.org/career-technical-education-programs/",
         note: "Career coaching and work readiness for youth and young adults ages 16–24. Confirm current enrollment with SBCS.",
+        eligibilityRules: { minAge: 16, maxAge: 24 },
         keywords: ["youth", "teen", "young adult", "first job", "work readiness", "job readiness", "career coach", "career coaching"] }
     ],
     serviceArea: SAN_DIEGO,
@@ -92,6 +93,7 @@ export const PIERCE_APPROVED_RESOURCES = Object.freeze({
     contactUrl: "https://career.sdsu.edu/about-us/location-hours-and-appointments",
     description: "Career exploration, preparation, internships, and employment resources.",
     eligibility: "Best fit depends on SDSU student or alumni eligibility.",
+    eligibilityRules: { affiliations: ["sdsu student", "sdsu alumni"] },
     categories: ["college", "internships", "career preparation", "employment"],
     programs: [
       { name: "SDSU Career Services",
@@ -123,6 +125,7 @@ export const PIERCE_APPROVED_RESOURCES = Object.freeze({
         name: "AI-Ready California",
         url: "https://globalcampus.sdsu.edu/program/science-computers-technology/ai-ready-california/",
         note: "Free, self-paced beginner AI literacy microcredential for Californians. Takes about two to four hours. No coding background required.",
+        eligibilityRules: { residency: ["california"] },
         keywords: ["ai", "artificial intelligence", "chatgpt", "generative ai", "microcredential"]
       }
     ]
@@ -177,10 +180,12 @@ export const PIERCE_APPROVED_RESOURCES = Object.freeze({
       { name: "IT Apprenticeship",
         url: "https://info.climbhire.co/it-apprenticeship",
         note: "IT training and a paid apprenticeship pathway. The published cohort lists ages 18–24 in San Diego or Los Angeles County. Ask admissions about upcoming cohorts.",
+        eligibilityRules: { minAge: 18, maxAge: 24 },
         keywords: ["apprenticeship", "paid apprenticeship", "it apprenticeship"] },
       { name: "IT Support training",
         url: "https://climbhire.co/job-training-programs-san-diego/",
-        note: "Explore IT support training. Ask admissions about cost, eligibility, and the next cohort.",
+        note: "The San Diego IT Support program lists ages 24–40. Ask admissions about current eligibility and the next cohort.",
+        eligibilityRules: { minAge: 24, maxAge: 40 },
         keywords: ["it", "it support", "information technology", "help desk", "comptia", "tech training", "technology", "digital careers"] },
       { name: "Job Search Accelerator",
         url: "https://climbhire.co/job-search-accelerator-ca/",
