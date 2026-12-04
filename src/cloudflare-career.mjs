@@ -15,6 +15,10 @@ import { createGuestTakeaway } from "./cloudflare-guest-takeaway.mjs";
 import { queueHubspotSync } from "./cloudflare-hubspot.mjs";
 import { PIERCE_APPROVED_RESOURCES } from "./pierce-approved-resources.mjs";
 import {
+  verifyNamedEvent,
+  verifyResourceEntry
+} from "./pierce-recommendation-verification.mjs";
+import {
   isSanDiegoBased,
   SAN_DIEGO_WORKFORCE_UPDATES,
   sanDiegoWorkforceEmailLines
@@ -276,6 +280,19 @@ async function completeCareer(request, env) {
   if (body.recording_consent !== true) missing.push("recording_consent");
   if (typeof body.email_consent !== "boolean") missing.push("email_consent");
   if (missing.length) return json({ ok: false, reason: "incomplete_career_session", missing_fields: missing }, 400);
+
+  // Task 11 gate: verify the selected resource and any named event for
+  // location, dates, eligibility, and approved URLs before the session is
+  // saved, emailed, or shown to the guest. A failed check rejects the
+  // completion so an unverified recommendation never reaches a caller.
+  const resourceVerification = verifyResourceEntry(body.resource_key, undefined, { location: discovery.guest_city });
+  if (!resourceVerification.ok) {
+    return json({ ok: false, reason: "unverified_recommendation", failures: resourceVerification.failures }, 400);
+  }
+  const eventVerification = verifyNamedEvent(event.name, { location: discovery.guest_city });
+  if (!eventVerification.ok) {
+    return json({ ok: false, reason: "unverified_recommendation", failures: eventVerification.failures }, 400);
+  }
 
   const { rows: bookingRows } = await readObject(env.PIERCE_DATA, BOOKING_KEY);
   const booking = uncancelledBookingRows(bookingRows).find((row) => row.request_id === bookingId);

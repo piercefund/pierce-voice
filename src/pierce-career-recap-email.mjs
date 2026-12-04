@@ -1,5 +1,6 @@
 import { PIERCE_APPROVED_RESOURCES } from "./pierce-approved-resources.mjs";
 import { findRecommendedEvent } from "./pierce-recommended-events.mjs";
+import { verifyUrl } from "./pierce-recommendation-verification.mjs";
 
 const PIERCE_URL = "https://voice.pierce.fund";
 const MISSION = "Pierce helps people explore career options, recognize their strengths, and take a practical next step with resources they can use.";
@@ -44,7 +45,11 @@ function matchRecommendation(value) {
 export function formatCareerRecap(fields, { preparedAt = new Date(), recommendedResources = [], recommendedEventId } = {}) {
   const recapTime = pacificSessionTime.format(preparedAt);
   const event = findRecommendedEvent(recommendedEventId, preparedAt.getTime());
-  const eventDetails = event ? [event.name, event.organizer, event.format, event.when, event.location, event.description] : [];
+  // Task 11 gate: only include an event whose URL is approved and well
+  // formed. An expired, unknown, or unverified event is left out of the
+  // recap entirely.
+  const verifiedEvent = event && verifyUrl(event.url).status === "pass" ? event : null;
+  const eventDetails = verifiedEvent ? [verifiedEvent.name, verifiedEvent.organizer, verifiedEvent.format, verifiedEvent.when, verifiedEvent.location, verifiedEvent.description] : [];
   const candidates = recommendedResources.length ? recommendedResources : [fields
     .filter(([label]) => label === "Guidance" || label === "Next step")
     .map(([, value]) => value).join(" ")];
@@ -53,7 +58,14 @@ export function formatCareerRecap(fields, { preparedAt = new Date(), recommended
     recommendation = matchRecommendation(candidate);
     if (recommendation) break;
   }
-  const recommendations = recommendation ? [recommendation] : [];
+  const recommendations = (() => {
+    if (!recommendation) return [];
+    // Task 11 gate: the recap only links a resource whose web URLs are
+    // approved and well formed. An unverified resource falls back to the
+    // "no verified resource link" line instead of reaching the guest.
+    const urls = [recommendation.resource.url, recommendation.resource.contactUrl, recommendation.program?.url].filter(Boolean);
+    return urls.length && urls.every((url) => verifyUrl(url).status === "pass") ? [recommendation] : [];
+  })();
   const body = [
     "Your Pierce career session recap",
     `Session recap prepared: ${recapTime}`,
@@ -62,7 +74,7 @@ export function formatCareerRecap(fields, { preparedAt = new Date(), recommended
       ? recommendations.flatMap(({ resource, program, contact }) => [resource.name, resource.description, program?.note || resource.eligibility,
         ...contact.map(([label, value, href]) => `${label}: ${label === "Program" ? `${value} (${href})` : value}`)])
       : [NO_VERIFIED_RESOURCE])].filter(Boolean).join("\n"),
-    ...(event ? [["Recommended Event", ...eventDetails, event.url].join("\n")] : []),
+    ...(verifiedEvent ? [["Recommended Event", ...eventDetails, verifiedEvent.url].join("\n")] : []),
     MISSION,
     `Start another career session: ${PIERCE_URL}`
   ].join("\n\n");
@@ -85,10 +97,10 @@ export function formatCareerRecap(fields, { preparedAt = new Date(), recommended
       <p style="margin:0;color:#275465">Session recap prepared <time datetime="${preparedAt.toISOString()}">${escapeHtml(recapTime)}</time></p></div>
       ${sections}
       ${resourceCard}
-      ${event ? `<div style="background:#e8f6fa;padding:20px;margin-top:24px;border:1px solid #d8e4e7;border-radius:16px">
+      ${verifiedEvent ? `<div style="background:#e8f6fa;padding:20px;margin-top:24px;border:1px solid #d8e4e7;border-radius:16px">
         <h2 style="font-size:18px;margin:0 0 8px">Recommended Event</h2>
-        <p style="margin:0"><strong>${escapeHtml(event.name)}</strong><br>${eventDetails.slice(1).map(escapeHtml).join("<br>")}</p>
-        <p style="margin-bottom:0"><a style="color:#275465" href="${escapeHtml(event.url)}">Check event details and registration</a></p>
+        <p style="margin:0"><strong>${escapeHtml(verifiedEvent.name)}</strong><br>${eventDetails.slice(1).map(escapeHtml).join("<br>")}</p>
+        <p style="margin-bottom:0"><a style="color:#275465" href="${escapeHtml(verifiedEvent.url)}">Check event details and registration</a></p>
       </div>` : ""}
       <div style="border-top:1px solid #d8e4e7;margin-top:24px;padding-top:18px">
         <p style="margin-top:0">${MISSION}</p>

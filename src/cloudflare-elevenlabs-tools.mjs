@@ -4,6 +4,11 @@ import { getOnetOccupationOverview, searchOnetOccupations } from "./cloudflare-o
 import { sendGmail } from "./cloudflare-google-api.mjs";
 import { createGuestTakeaway, emailGuestTakeaway } from "./cloudflare-guest-takeaway.mjs";
 import { PIERCE_APPROVED_RESOURCES, publicResource } from "./pierce-approved-resources.mjs";
+import {
+  recommendationFromEvent,
+  recommendationFromResource,
+  verifyRecommendation
+} from "./pierce-recommendation-verification.mjs";
 
 const ONET_ROUTE = "/tools/lookup-onet-career";
 const RESOURCE_ROUTE = "/tools/lookup-resource-directory";
@@ -148,13 +153,26 @@ function lookupResources(body) {
     const fit = resource.locations.length === 1 && resource.locations.includes("online") ? "online" : "national";
     return [{ resource: { ...publicResource(key), fit }, score: overlapScore(queryWords, searchable) }];
   }).sort((left, right) => right.score - left.score || left.resource.name.localeCompare(right.resource.name));
-  const selected = ranked.slice(0, limit).map(({ resource }) => resource);
+  // Task 11 gate: verify every ranked recommendation for location, dates,
+  // eligibility, and approved URLs before it reaches the model or caller.
+  // Anything that fails a check is dropped here, never returned.
+  const guest = { location };
+  const selected = [];
+  for (const { resource } of ranked.slice(0, limit)) {
+    const recommendation = recommendationFromResource(resource.key, resource.program?.name);
+    if (recommendation && verifyRecommendation(recommendation, guest).ok) {
+      selected.push(resource);
+    }
+  }
+  const event = lookupRecommendedEvent(query, location);
+  const recommendedEvent = event &&
+    verifyRecommendation(recommendationFromEvent(event), guest).ok ? event : null;
   return response({
     ok: true,
     query,
     location,
     results: selected,
-    recommended_event: lookupRecommendedEvent(query, location),
+    recommended_event: recommendedEvent,
     instruction: "Treat online options as online and explain any residency rules. Prioritize a returned local program that fits the stated need. Share the program note and preserve the exact provider name in recaps. Confirm current intake and eligibility with the provider. If location is missing, ask for city and state in one question only when it would improve the recommendation. Continue with national options if the guest declines."
   });
 }

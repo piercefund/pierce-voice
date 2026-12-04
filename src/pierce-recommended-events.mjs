@@ -28,6 +28,18 @@ const events = [
   }
 ];
 
+export function getRecommendedEvent(id) {
+  return events.find((entry) => entry.id === id) || null;
+}
+
+export function listRecommendedEvents() {
+  return events.map((event) => ({ ...event }));
+}
+
+export function listRecommendedEventUrls() {
+  return events.map((event) => event.url);
+}
+
 export function findRecommendedEvent(id, now = Date.now()) {
   const event = events.find((entry) => entry.id === id);
   return event && Date.parse(event.registrationClosesAt || event.startsAt) > now ? event : null;
