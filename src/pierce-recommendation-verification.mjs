@@ -105,10 +105,13 @@ export function normalizeGuest(guest) {
   if (typeof guest === "string") guest = { location: guest };
   const location = parseGuestLocation(guest?.location ?? guest?.city ?? "");
   const state = String(guest?.state || "").trim().toLowerCase();
+  const age = guest?.age;
   return {
     city: location.city,
     state: STATE_ALIASES[state] || state || location.state,
-    age: Number.isFinite(Number(guest?.age)) ? Number(guest.age) : null,
+    age: age !== null && age !== undefined && age !== "" && Number.isFinite(Number(age))
+      ? Number(age)
+      : null,
     affiliations: Array.isArray(guest?.affiliations)
       ? guest.affiliations.map((item) => String(item).toLowerCase().trim()).filter(Boolean)
       : [],

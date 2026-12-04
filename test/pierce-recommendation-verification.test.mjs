@@ -105,6 +105,8 @@ test("guest locations parse city and state from common spellings", () => {
     affiliations: [],
     populations: []
   });
+  assert.equal(normalizeGuest({ age: null }).age, null);
+  assert.equal(normalizeGuest({ age: "" }).age, null);
 });
 
 test("location check gates local resources to their service area", () => {
@@ -172,6 +174,15 @@ test("eligibility check enforces age ranges from the directory", () => {
   const climb = recommendationFromResource("climb_hire_san_diego", "IT Apprenticeship");
   assert.deepEqual(verifyEligibility(climb, { ...SAN_DIEGO, age: 17 }),
     { status: "fail", reason: "below_minimum_age" });
+  assert.equal(verifyEligibility(climb, { ...SAN_DIEGO, age: 24 }).status, "pass");
+  assert.deepEqual(verifyEligibility(climb, { ...SAN_DIEGO, age: 25 }),
+    { status: "fail", reason: "above_maximum_age" });
+  const climbTraining = recommendationFromResource("climb_hire_san_diego", "IT Support training");
+  assert.deepEqual(verifyEligibility(climbTraining, { ...SAN_DIEGO, age: 23 }),
+    { status: "fail", reason: "below_minimum_age" });
+  assert.equal(verifyEligibility(climbTraining, { ...SAN_DIEGO, age: 30 }).status, "pass");
+  assert.deepEqual(verifyEligibility(climb, { ...SAN_DIEGO, age: null }),
+    { status: "unverified", reason: "age_unknown" });
 });
 
 test("eligibility check enforces residency and affiliation rules", () => {
