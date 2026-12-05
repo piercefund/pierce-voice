@@ -346,7 +346,9 @@ async function completeCareer(request, env) {
   let emailSent = false;
   let emailQueued = false;
   let emailId = "";
-  const campOffer = await createCampOffer(env, saved);
+  const campOffer = body.camp_opt_in === true
+    ? await createCampOffer(env, saved)
+    : { ok: false, url: "", reason: "not_requested" };
   let campJoin = { ok: false, reason: "not_requested" };
   if (body.camp_opt_in === true && campOffer.ok) {
     const joinResponse = await handleCampRoute(new Request("https://pierce.internal/camp/join/confirm", {
