@@ -5,6 +5,12 @@
   "compatibility_date": "2026-09-23",
   "workers_dev": true,
   "preview_urls": true,
+  "routes": [
+    {
+      "pattern": "voice.pierce.fund",
+      "custom_domain": true
+    }
+  ],
   "ai": {
     "binding": "AI"
   },
@@ -79,6 +85,7 @@
     "PIERCE_PHONE_VOICE": "marin",
     "PIERCE_PHONE_HANGUP_GRACE_MS": "10000",
     "TWILIO_FROM_NUMBER": "+18669672844",
+    "PIERCE_CAMP_GITHUB_ACTOR": "piercefund",
     "CF_ACCESS_TEAM_DOMAIN": "https://piercefund.cloudflareaccess.com",
     "CF_ACCESS_AUD": "f6ccb6ea0fe61ef7bc6dd330dcb632ffb5d324c2a546c5a361359f58c17b4682",
     "GOOGLE_CLIENT_ID": "112314776424-bgetroctfblv8m823o53a827hikf9oqk.apps.googleusercontent.com",
