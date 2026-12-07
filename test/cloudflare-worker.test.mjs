@@ -2029,8 +2029,13 @@ test("does not create a Google event when the requested time is busy", async (t)
   assert.equal((await response.json()).reason, "time_unavailable");
 });
 
-test("sends a consented career follow-up through Gmail and remembers delivery", async (t) => {
+test("sends a consented career follow-up through Cloudflare Email Service and remembers delivery", async () => {
   const env = testEnv({ PIERCE_DATA: new MockR2Bucket() });
+  const sentEmails = [];
+  env.EMAIL = { async send(message) {
+    sentEmails.push(message);
+    return { messageId: "cloudflare-message-1" };
+  } };
   const date = new Date(Date.now() + 55 * 86400000).toISOString().slice(0, 10);
   const bookingResponse = await handleRequest(jsonRequest("/booking/request", {
     guest_name: "Email Guest", guest_email: "email@example.com", topic: "Career planning",
@@ -2038,20 +2043,6 @@ test("sends a consented career follow-up through Gmail and remembers delivery", 
   }), env);
   const booking = await bookingResponse.json();
 
-  Object.assign(env, { GOOGLE_CLIENT_ID: "gmail-client", GOOGLE_CLIENT_SECRET: "secret",
-    GOOGLE_CALENDAR_REFRESH_TOKEN: "refresh", GOOGLE_OAUTH_TOKEN_URL: "https://oauth-gmail.example/token",
-    GOOGLE_GMAIL_API_BASE: "https://gmail.example" });
-  const originalFetch = globalThis.fetch;
-  t.after(() => { globalThis.fetch = originalFetch; });
-  let rawMessage = "";
-  globalThis.fetch = async (url, init = {}) => {
-    if (url === "https://oauth-gmail.example/token") return Response.json({ access_token: "gmail-token", expires_in: 3600 });
-    if (url === "https://gmail.example/users/me/messages/send") {
-      rawMessage = JSON.parse(init.body).raw;
-      return Response.json({ id: "gmail-message-1" });
-    }
-    throw new Error(`Unexpected request: ${url}`);
-  };
   const payload = {
     booking_request_id: booking.request_id, guest_city: "San Diego, California",
     useful_outcome: "Choose a career direction", career_direction: "Project management",
@@ -2064,12 +2055,17 @@ test("sends a consented career follow-up through Gmail and remembers delivery", 
   const completion = await completionResponse.json();
   assert.equal(completion.email_sent, true);
   assert.equal(completion.email_queued, false);
-  assert.ok(rawMessage);
+  assert.equal(sentEmails.length, 1);
+  assert.equal(sentEmails[0].to, "email@example.com");
+  assert.equal(sentEmails[0].from.email, "recap@mail.pierce.fund");
+  assert.match(sentEmails[0].text, /Your confirmed next step/);
+  assert.match(sentEmails[0].html, /Your confirmed next step/);
 
   const duplicateResponse = await handleRequest(jsonRequest("/career-session/complete", payload), env);
   const duplicate = await duplicateResponse.json();
   assert.equal(duplicate.duplicate, true);
   assert.equal(duplicate.email_sent, true);
+  assert.equal(sentEmails.length, 1);
 });
 
 test("rejects career completion when the recommended resource fails verification", async () => {

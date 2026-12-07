@@ -1,4 +1,4 @@
-import { lookupRecommendedEvent } from "./pierce-recommended-events.mjs";
+import { isCaliforniaStartupRequest, lookupRecommendedEvent } from "./pierce-recommended-events.mjs";
 import { formatCareerRecap } from "./pierce-career-recap-email.mjs";
 import { getOnetOccupationOverview, searchOnetOccupations } from "./cloudflare-onet.mjs";
 import { sendGmail } from "./cloudflare-google-api.mjs";
@@ -47,8 +47,8 @@ async function authenticated(request, env) {
   const secret = env.ELEVENLABS_TOOL_BEARER_TOKEN || env.ELEVENLABS_LLM_BEARER_TOKEN;
   if (typeof secret !== "string" || secret.length < 32) return false;
   const authorization = request.headers.get("authorization") || "";
-  if (!authorization.startsWith("Bearer ")) return false;
-  return constantTimeEqual(authorization.slice(7), secret);
+  const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : authorization;
+  return constantTimeEqual(token, secret);
 }
 
 async function readJson(request) {
@@ -140,6 +140,11 @@ function lookupResources(body) {
   const limit = boundedLimit(body.limit);
   const queryWords = words(searchQuery);
   const ranked = Object.entries(PIERCE_APPROVED_RESOURCES).flatMap(([key, resource]) => {
+    if (key === "startup_san_diego") {
+      return isCaliforniaStartupRequest(searchQuery, location)
+        ? [{ resource: { ...publicResource(key), fit: "local" }, score: 110 }]
+        : [];
+    }
     if (resource.serviceArea) {
       const program = matchLocalProgram(resource, searchQuery, location);
       if (!program) return [];

@@ -1,5 +1,5 @@
 import { isEmail, normalizeSpokenEmail } from "./cloudflare-booking.mjs";
-import { googleConfigured, sendGmail } from "./cloudflare-google-api.mjs";
+import { recapEmailConfigured, sendPierceRecapEmail } from "./cloudflare-email-service.mjs";
 
 const MAX_JSON_BYTES = 16 * 1024;
 const DELIVERY_TTL_MS = 24 * 60 * 60 * 1000;
@@ -42,7 +42,7 @@ async function recipientHash(email) {
 export async function createGuestTakeaway(env, { kind = "summary", subject, body, html } = {}) {
   const cleanSubject = String(subject || "").replace(/[\r\n]+/g, " ").trim().slice(0, 180);
   const cleanBody = String(body || "").trim().slice(0, 48 * 1024);
-  if (!env?.PIERCE_DATA || !googleConfigured(env) || !cleanSubject || !cleanBody) {
+  if (!env?.PIERCE_DATA || !recapEmailConfigured(env) || !cleanSubject || !cleanBody) {
     return { delivery_id: "", email_available: false };
   }
 
@@ -92,7 +92,7 @@ export async function emailGuestTakeaway(body, env, { requiredKind } = {}) {
   if (!DELIVERY_ID_PATTERN.test(deliveryId) || !isEmail(email) || body.email_consent !== true) {
     return json({ ok: false, reason: "email_and_consent_required" }, 400);
   }
-  if (!env?.PIERCE_DATA || !googleConfigured(env)) {
+  if (!env?.PIERCE_DATA || !recapEmailConfigured(env)) {
     return json({ ok: false, reason: "guest_takeaway_email_not_configured" }, 503);
   }
 
@@ -132,14 +132,16 @@ export async function emailGuestTakeaway(body, env, { requiredKind } = {}) {
   if (!locked) return json({ ok: false, reason: "email_delivery_in_progress" }, 409);
 
   let providerMessageId = "";
+  let provider = "";
   try {
-    const sent = await sendGmail(env, {
+    const sent = await sendPierceRecapEmail(env, {
       to: email,
       subject: processing.subject,
       body: processing.body,
       html: processing.html
     });
-    providerMessageId = String(sent.id || "");
+    providerMessageId = String(sent.messageId || "");
+    provider = String(sent.provider || "");
   } catch (error) {
     await env.PIERCE_DATA.put(key, JSON.stringify({
       ...delivery,
@@ -157,26 +159,39 @@ export async function emailGuestTakeaway(body, env, { requiredKind } = {}) {
     return json({ ok: false, reason: "email_delivery_failed" }, 502);
   }
 
-  const completed = {
-    ...processing,
-    status: "sent",
-    sent_at: new Date().toISOString(),
-    recipient_hash: await recipientHash(email),
-    provider_message_id: providerMessageId
-  };
-  delete completed.processing_at;
-  const saved = await env.PIERCE_DATA.put(key, JSON.stringify(completed), {
-    onlyIf: { etagMatches: locked.etag },
-    httpMetadata: { contentType: "application/json; charset=utf-8" }
-  });
-  if (!saved) {
+  let saved = false;
+  let statusSaveError = false;
+  try {
+    const completed = {
+      ...processing,
+      status: "sent",
+      sent_at: new Date().toISOString(),
+      provider,
+      recipient_hash: await recipientHash(email),
+      provider_message_id: providerMessageId
+    };
+    delete completed.processing_at;
+    saved = Boolean(await env.PIERCE_DATA.put(key, JSON.stringify(completed), {
+      onlyIf: { etagMatches: locked.etag },
+      httpMetadata: { contentType: "application/json; charset=utf-8" }
+    }));
+  } catch (error) {
+    statusSaveError = true;
+    console.error(JSON.stringify({
+      event: "guest_takeaway_email_sent_status_not_saved",
+      delivery_id: deliveryId,
+      kind: processing.kind,
+      error: error instanceof Error ? error.message : String(error)
+    }));
+  }
+  if (!saved && !statusSaveError) {
     console.warn(JSON.stringify({
       event: "guest_takeaway_email_sent_status_not_saved",
       delivery_id: deliveryId,
       kind: processing.kind
     }));
   }
-  return json({ ok: true, email_status: "sent" });
+  return json({ ok: true, email_status: "sent", delivery_status_recorded: saved });
 }
 
 export async function handleGuestTakeawayRoute(request, env) {

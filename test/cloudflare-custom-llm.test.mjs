@@ -78,6 +78,46 @@ test("requires the dedicated bearer secret before invoking Workers AI", async ()
   });
 });
 
+test("logs rejected tool names and schema shapes without logging guest text or arguments", async () => {
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...values) => warnings.push(...values);
+  try {
+    const response = await handleCustomLlmRoute(request(baseBody({
+      messages: [
+        { role: "user", content: "private guest text must not be logged" },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [{
+            id: "call_private",
+            type: "function",
+            function: { name: "send_private_data", arguments: '{"email":"private@example.com"}' }
+          }]
+        }
+      ],
+      tools: [{
+        type: "function",
+        function: {
+          name: "system__update_state",
+          description: "private tool description must not be logged",
+          parameters: { type: "object" }
+        }
+      }]
+    })), env(async () => { throw new Error("AI must not be called"); }));
+
+    assert.equal(response.status, 400);
+  } finally {
+    console.warn = originalWarn;
+  }
+
+  assert.equal(warnings.length, 1);
+  const diagnostic = JSON.stringify(warnings[0]);
+  assert.match(diagnostic, /custom_llm_request_rejected/);
+  assert.match(diagnostic, /system__update_state/);
+  assert.doesNotMatch(diagnostic, /private guest text|private@example\.com|private tool description/);
+});
+
 test("always uses Granite, prepends Pierce policy, caps output, and streams OpenAI chunks", async () => {
   let invocation;
   const response = await handleCustomLlmRoute(request(baseBody({ max_tokens: 99999 })), env(
@@ -146,6 +186,136 @@ test("passes approved tool definitions and emits approved tool calls", async () 
   assert.equal(toolChunk.choices[0].delta.tool_calls[0].function.name, "lookup_onet_career");
   assert.equal(toolChunk.choices[0].finish_reason, null);
   assert.equal(payloads.at(-1).choices[0].finish_reason, "tool_calls");
+});
+
+test("passes ElevenLabs procedure controls and generated condition notifications", async () => {
+  let invocation;
+  const response = await handleCustomLlmRoute(request(baseBody({
+    tools: ["start_procedure", "end_procedure", "notify_condition_1_met", "notify_condition_2_met"].map((name) => ({
+      type: "function",
+      function: { name, description: "Platform control.", parameters: { type: "object" } }
+    }))
+  })), env(async (_model, input) => {
+    invocation = input;
+    return stream({ tool_calls: [
+      {
+        id: "procedure-control-1",
+        type: "function",
+        function: { name: "start_procedure", arguments: { procedure_id: "procedure-test" } }
+      },
+      {
+        id: "condition-notification-2",
+        type: "function",
+        function: { name: "notify_condition_2_met", arguments: {} }
+      }
+    ] });
+  }));
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(invocation.tools.map(({ function: tool }) => tool.name), [
+    "start_procedure", "end_procedure", "notify_condition_1_met", "notify_condition_2_met"
+  ]);
+  const payloads = await ssePayloads(response);
+  const calls = payloads.flatMap((payload) => payload.choices[0].delta.tool_calls || []);
+  assert.equal(calls[0].function.name, "start_procedure");
+  assert.deepEqual(JSON.parse(calls[0].function.arguments), { procedure_id: "procedure-test" });
+  assert.equal(calls[1].function.name, "notify_condition_2_met");
+  assert.deepEqual(JSON.parse(calls[1].function.arguments), {});
+  assert.equal(payloads.at(-1).choices[0].finish_reason, "tool_calls");
+});
+
+test("forces recap delivery after the guest confirms the email address", async () => {
+  const deliveryId = "f82fcb58-06fb-44eb-aedc-42a10e1dc092";
+  const prepCall = {
+    id: "prepare-1",
+    type: "function",
+    function: { name: "prepare_guest_recap", arguments: '{"email_consent":true}' }
+  };
+  const names = ["prepare_guest_recap", "send_voice_recap", "end_call"];
+  const body = baseBody({
+    messages: [
+      { role: "system", content: "Use recap tools." },
+      { role: "assistant", content: "Would you like me to email you that recap?" },
+      { role: "user", content: "Yes." },
+      { role: "assistant", content: null, tool_calls: [prepCall] },
+      { role: "tool", content: JSON.stringify({ ok: true, delivery_id: deliveryId }), tool_call_id: prepCall.id },
+      { role: "assistant", content: "Could you please say the email address you would like me to use?" },
+      { role: "user", content: "Voice@pierce.fund." },
+      { role: "assistant", content: "I heard voice at pierce dot fund. That's V, O, I, C, E, at, P, I, E, R, C, E, dot, F, U, N, D. Is that correct?" },
+      { role: "user", content: "That's correct." }
+    ],
+    tools: names.map((name) => ({ type: "function", function: { name, parameters: { type: "object" } } }))
+  });
+  const response = await handleCustomLlmRoute(request(body), env(async () => {
+    throw new Error("The model should not choose whether to send the confirmed recap.");
+  }));
+
+  const payloads = await ssePayloads(response);
+  const toolCall = payloads.flatMap((payload) => payload.choices[0].delta.tool_calls || [])[0];
+  assert.equal(toolCall.function.name, "send_voice_recap");
+  assert.deepEqual(JSON.parse(toolCall.function.arguments), {
+    delivery_id: deliveryId,
+    email: "voice@pierce.fund",
+    email_consent: true,
+    email_confirmed: true
+  });
+  assert.equal(payloads.at(-1).choices[0].finish_reason, "tool_calls");
+});
+
+test("withholds recap delivery until the guest confirms a spoken email readback", async () => {
+  let invocation;
+  const prepCall = {
+    id: "prepare-unconfirmed",
+    type: "function",
+    function: { name: "prepare_guest_recap", arguments: '{"email_consent":true}' }
+  };
+  const body = baseBody({
+    messages: [
+      { role: "system", content: "Use recap tools." },
+      { role: "assistant", content: "Would you like me to email you that recap?" },
+      { role: "user", content: "Yes." },
+      { role: "assistant", content: null, tool_calls: [prepCall] },
+      { role: "tool", content: JSON.stringify({ ok: true, delivery_id: "delivery-unconfirmed" }), tool_call_id: prepCall.id },
+      { role: "assistant", content: "Could you please say the complete email address you would like this recap sent to?" },
+      { role: "user", content: "Voice@pearce.fund." }
+    ],
+    tools: ["prepare_guest_recap", "send_voice_recap", "end_call"].map((name) => ({
+      type: "function",
+      function: { name, parameters: { type: "object" } }
+    }))
+  });
+  const response = await handleCustomLlmRoute(request(body), env(async (_model, input) => {
+    invocation = input;
+    return stream({ response: "I heard the address as voice at pearce dot fund. Is that correct?" });
+  }));
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(invocation.tools.map(({ function: tool }) => tool.name), ["prepare_guest_recap"]);
+  const payloads = await ssePayloads(response);
+  assert.equal(payloads.flatMap((payload) => payload.choices[0].delta.tool_calls || []).length, 0);
+  assert.match(payloads.flatMap((payload) => payload.choices[0].delta.content || "").join(""), /Is that correct/);
+});
+
+test("caps verbose approved tool descriptions before enforcing the schema limit", async () => {
+  let invocation;
+  const body = baseBody({
+    tools: Array.from({ length: 8 }, () => ({
+      type: "function",
+      function: {
+        name: "lookup_onet_career",
+        description: "x".repeat(3_000),
+        parameters: { type: "object", properties: {} }
+      }
+    }))
+  });
+  const response = await handleCustomLlmRoute(request(body), env(async (_model, input) => {
+    invocation = input;
+    return stream({ response: "I can help with that." });
+  }));
+
+  assert.equal(response.status, 200);
+  assert.equal(invocation.tools.length, 8);
+  assert.ok(invocation.tools.every(({ function: tool }) => tool.description.length === 1_000));
 });
 
 test("rejects unapproved tools before model inference", async () => {

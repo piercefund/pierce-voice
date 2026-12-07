@@ -10,7 +10,7 @@ import {
   todayInPacific,
   uncancelledBookingRows
 } from "./cloudflare-booking.mjs";
-import { googleConfigured, sendGmail } from "./cloudflare-google-api.mjs";
+import { recapEmailConfigured, sendPierceRecapEmail } from "./cloudflare-email-service.mjs";
 import { createGuestTakeaway } from "./cloudflare-guest-takeaway.mjs";
 import { createCampOffer, handleCampRoute } from "./cloudflare-camp.mjs";
 import { queueHubspotSync } from "./cloudflare-hubspot.mjs";
@@ -339,14 +339,16 @@ async function completeCareer(request, env) {
       email_subject: `${topic} - ${label}`, research_follow_up: null, research_enhanced: false,
       recording_consent: true, calendar_update_consent: false, calendar_update_queued: false,
       email_consent: body.email_consent, email_sent: false, email_queued: false,
-      staging_integrations: { calendar: "disabled", email: googleConfigured(env) ? "configured" : "disabled", research: "disabled", hubspot: "disabled" }
+      staging_integrations: { calendar: "disabled", email: recapEmailConfigured(env) ? "configured" : "disabled", research: "disabled", hubspot: "disabled" }
     };
   });
   if (saved instanceof Response) return saved;
   let emailSent = false;
   let emailQueued = false;
   let emailId = "";
-  const campOffer = await createCampOffer(env, saved);
+  const campOffer = body.camp_opt_in === true
+    ? await createCampOffer(env, saved)
+    : { ok: false, url: "", reason: "not_requested" };
   let campJoin = { ok: false, reason: "not_requested" };
   if (body.camp_opt_in === true && campOffer.ok) {
     const joinResponse = await handleCampRoute(new Request("https://pierce.internal/camp/join/confirm", {
@@ -371,22 +373,26 @@ async function completeCareer(request, env) {
     ...(campOffer.url ? { pierce_camp_offer_url: campOffer.url } : {}),
     ...(campJoin.ok ? { camp_enrollment: { status: campJoin.status, opt_in_at: new Date().toISOString() } } : {})
   };
-  if (body.email_consent === true && googleConfigured(env)) {
+  if (body.email_consent === true) {
     emailId = recordId("EML");
     let delivery;
     try {
       const recapBody = followUpBody(sessionWithCamp, campOffer.url);
       const campStatusLine = campJoin.ok ? "\n\nCamp status\nYou’re in the Pierce Camp waiting pool." : "";
-      const result = await sendGmail(env, { to: saved.guest.email, subject: saved.email_subject, body: `${recapBody}${campStatusLine}` });
+      const result = await sendPierceRecapEmail(env, {
+        to: saved.guest.email,
+        subject: saved.email_subject,
+        body: `${recapBody}${campStatusLine}`
+      });
       emailSent = true;
       delivery = { record_type: "email_delivery", email_id: emailId, session_id: saved.session_id,
         booking_request_id: saved.booking_request_id, created_at: new Date().toISOString(), status: "sent",
-        provider_message_id: result.id || "", consent_confirmed: true };
+        provider: result.provider, provider_message_id: result.messageId || "", consent_confirmed: true };
     } catch (error) {
       emailQueued = true;
       delivery = { record_type: "email_delivery", email_id: emailId, session_id: saved.session_id,
         booking_request_id: saved.booking_request_id, created_at: new Date().toISOString(), status: "pending_delivery",
-        delivery_error: error?.reason || "google_email_delivery_failed", consent_confirmed: true };
+        delivery_error: error?.code || "recap_email_delivery_failed", consent_confirmed: true };
     }
     await mutateJsonLines(env.PIERCE_DATA, CAREER_KEY, () => delivery);
   }

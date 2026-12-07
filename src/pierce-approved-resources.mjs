@@ -1,6 +1,39 @@
 export const SAN_DIEGO = ["san diego", "san diego county", "chula vista", "national city", "el cajon", "la mesa", "escondido", "oceanside", "carlsbad", "logan heights"];
 
 export const PIERCE_APPROVED_RESOURCES = Object.freeze({
+  san_diego_workforce_partnership: Object.freeze({
+    name: "San Diego Workforce Partnership",
+    url: "https://www.workforce.org/career-centers/",
+    phone: "+1 619-319-9675",
+    description: "San Diego County career centers help job seekers explore career paths and get job search and career development support.",
+    eligibility: "Career center resources are available at no cost to San Diego County job seekers ages 14 and up. Ask the center about eligibility for specific programs.",
+    categories: ["career services", "career paths", "career exploration", "career development"],
+    serviceArea: SAN_DIEGO,
+    locations: ["san diego county", "california"],
+    programs: [{
+      name: "Career Centers",
+      url: "https://www.workforce.org/career-centers/",
+      note: "Find a nearby career center or call to ask about career exploration and job search support.",
+      keywords: ["career services", "career paths", "career path", "career pathways", "career pathway", "career exploration", "career development", "career guidance", "career coaching", "career center"]
+    }]
+  }),
+  startup_san_diego: Object.freeze({
+    name: "Startup San Diego",
+    url: "https://startupsd.org/",
+    description: "Connect with San Diego’s startup community, founder programs, networking events, and resources for building a company.",
+    categories: ["entrepreneurship", "startup support", "founder networking", "early-stage capital"],
+    locations: ["san diego", "california"]
+  }),
+  north_coast_unemployment_support: Object.freeze({
+    name: "North Coast Church Unemployment Support",
+    aliases: ["North Coast Unemployment Support"],
+    url: "https://northcoastchurch.com/support_groups/unemployment-support/",
+    phone: "+1 760-724-6700",
+    description: "Free 30-minute, one-on-one Zoom support for job searches, career transitions, resumes, and interview preparation through North Coast Church’s Life Skills and Support Group Ministry.",
+    eligibility: "Open to anyone. Contact North Coast Church to confirm appointment availability.",
+    categories: ["unemployment support", "job search support", "career transition support", "resume help", "interview preparation"],
+    locations: ["online"]
+  }),
   palomar_architectural_drafting: Object.freeze({
     name: "Palomar College",
     url: "https://www.palomar.edu/architecture/two-year-architecture-course-plan/",

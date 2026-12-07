@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { handleElevenLabsToolRoute } from "../src/cloudflare-elevenlabs-tools.mjs";
+import { createGuestTakeaway } from "../src/cloudflare-guest-takeaway.mjs";
 
 const SECRET = "test-elevenlabs-tool-bearer-secret-at-least-32-characters";
 
@@ -97,4 +98,66 @@ test("tool routes reject malformed or oversized input without reflecting partici
     ONET_API_KEY: "private-onet-key"
   });
   assert.equal(response.status, 400);
+});
+
+test("reports recap email success if saving its sent status fails, without resending on retry", async () => {
+  const objects = new Map();
+  let version = 0;
+  let putCount = 0;
+  let sendCount = 0;
+  const bucket = {
+    async get(key) {
+      const stored = objects.get(key);
+      return stored ? { etag: stored.etag, text: async () => stored.text } : null;
+    },
+    async put(key, value, options = {}) {
+      putCount += 1;
+      if (putCount === 3) throw new Error("simulated sent-status write failure");
+      const current = objects.get(key);
+      if (options.onlyIf?.etagMatches && current?.etag !== options.onlyIf.etagMatches) return null;
+      version += 1;
+      const stored = { text: String(value), etag: `etag-${version}` };
+      objects.set(key, stored);
+      return { etag: stored.etag };
+    }
+  };
+  const env = {
+    ELEVENLABS_TOOL_BEARER_TOKEN: SECRET,
+    PIERCE_DATA: bucket,
+    EMAIL: {
+      async send() {
+        sendCount += 1;
+        return { messageId: "provider-message-123" };
+      }
+    }
+  };
+  const recap = await createGuestTakeaway(env, {
+    kind: "elevenlabs_web_recap",
+    subject: "Your Pierce career session recap",
+    body: "Goal: Explore urban planning. Next step: Review local programs."
+  });
+  assert.ok(recap.delivery_id);
+
+  const payload = {
+    delivery_id: recap.delivery_id,
+    email: "voice@pierce.fund",
+    email_consent: true,
+    email_confirmed: true
+  };
+  const response = await handleElevenLabsToolRoute(
+    toolRequest("/tools/send-voice-recap", payload), env
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    ok: true,
+    email_status: "sent",
+    delivery_status_recorded: false
+  });
+  assert.equal(sendCount, 1);
+
+  const retry = await handleElevenLabsToolRoute(
+    toolRequest("/tools/send-voice-recap", payload), env
+  );
+  assert.equal(retry.status, 409);
+  assert.equal(sendCount, 1);
 });
