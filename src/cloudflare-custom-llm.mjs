@@ -1,4 +1,5 @@
 import { isEmail, normalizeSpokenEmail } from "./cloudflare-booking.mjs";
+import { recordVoiceConfirmation } from "./cloudflare-guest-takeaway.mjs";
 
 const ROUTE = "/v1/chat/completions";
 const MODEL = "@cf/ibm-granite/granite-4.0-h-micro";
@@ -247,7 +248,9 @@ function validateAssistantToolCalls(toolCalls) {
   }
   return toolCalls.map((call) => {
     const name = call?.function?.name;
-    if (!approvedTool(name) || typeof call?.function?.arguments !== "string" ||
+    // ElevenLabs represents the website's mode hint as a historical call.
+    // Keep it out of tool definitions and model-generated actions.
+    if ((!approvedTool(name) && name !== "contextual_update") || typeof call?.function?.arguments !== "string" ||
         call.function.arguments.length > MAX_TOOL_SCHEMA_CHARS) {
       throw new TypeError("unapproved_tool");
     }
@@ -284,7 +287,7 @@ function validateTools(tools) {
   });
 }
 
-function safeRequest(body) {
+function safeRequest(body, origin) {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new TypeError("invalid_body");
   if (body.stream !== true) throw new TypeError("stream_required");
   const messages = validateMessages(body.messages);
@@ -297,18 +300,6 @@ function safeRequest(body) {
     /would you like me to email you that recap\?/i.test(message.content)
   );
   const guestExplicitlyAskedToEnd = /\b(?:please\s+)?(?:end|stop|hang up|disconnect)\s+(?:the\s+)?(?:call|session|conversation)\b|\b(?:i(?:'m| am) done|that's all|goodbye|gotta go|need to go|have to go)\b/i.test(latestGuestMessage.trim());
-  const guestConfirmedEmailAddress = messages.some((message, index) => {
-    if (message.role !== "user" ||
-        !/^(?:yes|(?:yes[, ]+)?(?:that's|that is) correct|correct|that's right|that is right|you got it)[.!\s]*$/i.test(message.content.trim())) {
-      return false;
-    }
-    const previousAssistant = messages.slice(0, index).findLast((item) =>
-      item.role === "assistant" && typeof item.content === "string" && item.content.trim()
-    );
-    return Boolean(previousAssistant &&
-      /\b(?:email|spell|spelled|at)\b/i.test(previousAssistant.content) &&
-      /\b(?:is that correct|is that right|does that look right|did i get that right)\b/i.test(previousAssistant.content));
-  });
   const firstGuestMessage = messages.find(({ role }) => role === "user")?.content || "";
   const openingCheckIn = latestGuestMessage === firstGuestMessage &&
     latestGuestMessage.includes("\n\nMy career stage and strength (or skip): ");
@@ -347,25 +338,6 @@ function safeRequest(body) {
         return false;
       }
     })());
-  let confirmedEmail = "";
-  const confirmationIndex = messages.findLastIndex((message, index) => {
-    if (message.role !== "user" ||
-        !/^(?:yes|(?:yes[, ]+)?(?:that's|that is) correct|correct|that's right|that is right|you got it)[.！!\s]*$/i.test(message.content.trim())) {
-      return false;
-    }
-    const assistant = messages.slice(0, index).findLast((item) => item.role === "assistant" &&
-      typeof item.content === "string" && item.content.trim());
-    return Boolean(assistant && /\b(?:is that correct|is that right|does that look right|did i get that right)\b/i.test(assistant.content));
-  });
-  if (confirmationIndex >= 0) {
-    const assistant = messages.slice(0, confirmationIndex).findLast((item) => item.role === "assistant" &&
-      typeof item.content === "string" && item.content.trim());
-    const heard = assistant?.content.match(/\bi heard\s+(.+?)\s+(?:that['’]?s|that is)\b/i)?.[1]
-      || assistant?.content.match(/\b([a-z0-9._%+-]+\s*(?:at|@)\s*[a-z0-9.-]+\s*(?:dot|\.)\s*[a-z]{2,})\b/i)?.[1]
-      || "";
-    confirmedEmail = normalizeSpokenEmail(heard.replace(/[.,!?;:]+$/g, ""));
-    if (!isEmail(confirmedEmail)) confirmedEmail = "";
-  }
   const latestPreparedDeliveryId = [...conversationCalls].reverse().find((call) => {
     if (call.function.name !== "prepare_guest_recap") return false;
     try {
@@ -375,11 +347,59 @@ function safeRequest(body) {
       return false;
     }
   });
-  let deliveryId = "";
-  if (latestPreparedDeliveryId) {
-    try {
-      deliveryId = JSON.parse(conversationToolResult(latestPreparedDeliveryId).content).delivery_id;
-    } catch {}
+  // A successful Quiet Mode tool result already has everything the website
+  // needs. Keep the address out of chat and never have Granite rewrite a link.
+  if (latestPreparedDeliveryId && calls.includes(latestPreparedDeliveryId) &&
+      firstGuestMessage.includes("\n\nMy career stage and strength (or skip): ")) {
+    const mode = conversationCalls.find(call => call.function.name === "contextual_update");
+    const hint = "Pierce website session mode: Quiet Mode (text only).";
+    if (mode && (mode.function.arguments.includes(hint) || conversationToolResult(mode)?.content.includes(hint))) {
+      const prepared = JSON.parse(conversationToolResult(latestPreparedDeliveryId).content);
+      if (/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(prepared.delivery_id) &&
+          prepared.delivery_url === `${origin}/recap-email.html#${prepared.delivery_id}`) {
+        const preview = typeof prepared.recap_preview === "string"
+          ? prepared.recap_preview.replace(/https?:\/\/\S+\/recap-email\.html#\S+/gi, "").trim() : "";
+        return { quietRecap: [preview, prepared.delivery_url].filter(Boolean).join("\n\n") };
+      }
+    }
+  }
+  const preparation = latestPreparedDeliveryId && conversationToolResult(latestPreparedDeliveryId);
+  const deliveryId = preparation ? JSON.parse(preparation.content).delivery_id : "";
+  // A prior "yes" cannot authorize a later recap, a correction or another turn.
+  const readback = messages[lastUserIndex - 1];
+  const confirmed = /^(?:yes|(?:yes[, ]+)?(?:that's|that’s|that is) correct|correct|that's right|that is right|you got it)[.!\s]*$/i;
+  const guestConfirmedEmailAddress = preparation && lastUserIndex === messages.length - 1 &&
+    messages.indexOf(preparation) < lastUserIndex - 1 && readback?.role === "assistant" &&
+    confirmed.test(latestGuestMessage.trim()) &&
+    /\b(?:is that correct|is that right|does that look right|did i get that right)[?.!\s]*$/i.test(readback.content);
+  let confirmedEmail = "";
+  if (guestConfirmedEmailAddress) {
+    const matches = [...readback.content.matchAll(/\b([a-z0-9._%+-]+(?:\s+at\s+|\s*@\s*)[a-z0-9-]+(?:(?:\s+dot\s+|\.)[a-z0-9-]+)+)\b/gi)];
+    if (matches.length === 1) {
+      const email = matches[0][1].toLowerCase().replace(/\s+at\s+/g, "@").replace(/\s+dot\s+/g, ".").replace(/\s/g, "");
+      if (isEmail(email) && email === normalizeSpokenEmail(email)) confirmedEmail = email;
+    }
+  }
+  // Read back one unambiguous address from the latest spoken turn before
+  // offering any send action. A correction requires a new confirmation.
+  const voiceMode = conversationCalls.some(call => call.function.name === "contextual_update" &&
+    [call.function.arguments, conversationToolResult(call)?.content].some(text =>
+      text?.includes("Pierce website session mode: Voice Mode (microphone and spoken responses).")));
+  if (voiceMode && preparation && !recapSendAttempted && messages.at(-1) === preparation) {
+    return { readback: "Your recap is ready. Please say or spell the email address now so I can read it back before sending." };
+  }
+  if (voiceMode && preparation && !recapSendAttempted && messages.at(-1)?.role === "user") {
+    const spoken = latestGuestMessage.trim().replace(/[.!?]+$/, "").replace(/^(?:my (?:email )?address is|my email is|it is|it's|no,? (?:it is|it's))\s+/i, "");
+    const spelled = spoken.toLowerCase().replace(/^the first part is /, "").replace(/,\s*/g, " ");
+    const address = /^(?:[a-z0-9] )+at (?:[a-z0-9] )+dot (?:[a-z] )+[a-z]$/.test(spelled)
+      ? spelled.replace(" at ", "@").replace(" dot ", ".").replaceAll(" ", "") : spoken;
+    const email = address.toLowerCase().replace(/\s+at\s+/g, "@").replace(/\s+dot\s+/g, ".");
+    if (/^[a-z0-9][a-z0-9._%+-]*@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(email) &&
+        email.length <= 120 && email === normalizeSpokenEmail(email)) {
+      const [local, domain] = email.split("@");
+      const spell = part => part.toUpperCase().split("").map(c => c === "." ? "dot" : c).join(", ");
+      return { readback: `I heard ${local} at ${domain.replaceAll(".", " dot ")}. That's ${spell(local)}, at, ${spell(domain)}. Is that correct?` };
+    }
   }
   const forcedRecapSend = recapPreparationSucceeded && guestConfirmedEmailAddress && !recapSendAttempted &&
     deliveryId && confirmedEmail && tools?.some(({ function: tool }) => tool.name === "send_voice_recap")
@@ -440,10 +460,10 @@ function openAiChunk(id, created, delta, finishReason = null) {
   };
 }
 
-function forcedVoiceRecapResponse(args) {
+function recapResponse({ forced_recap_send: args, quietRecap, readback }) {
   const id = `chatcmpl-${crypto.randomUUID()}`;
   const created = Math.floor(Date.now() / 1000);
-  const toolCall = {
+  const toolCall = args && {
     index: 0,
     id: `call_${crypto.randomUUID().replaceAll("-", "")}`,
     type: "function",
@@ -453,8 +473,9 @@ function forcedVoiceRecapResponse(args) {
   const body = new ReadableStream({
     start(controller) {
       controller.enqueue(encoder.encode(`data: ${JSON.stringify(openAiChunk(id, created, { role: "assistant" }))}\n\n`));
-      controller.enqueue(encoder.encode(`data: ${JSON.stringify(openAiChunk(id, created, { tool_calls: [toolCall] }))}\n\n`));
-      controller.enqueue(encoder.encode(`data: ${JSON.stringify(openAiChunk(id, created, {}, "tool_calls"))}\n\n`));
+      const delta = toolCall ? { tool_calls: [toolCall] } : { content: quietRecap || readback };
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify(openAiChunk(id, created, delta))}\n\n`));
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify(openAiChunk(id, created, {}, toolCall ? "tool_calls" : "stop"))}\n\n`));
       controller.enqueue(encoder.encode("data: [DONE]\n\n"));
       controller.close();
     }
@@ -514,7 +535,7 @@ function adaptStream(upstream, tools, retryWithoutTools) {
             content: publicReply || (endCall ? "Thanks for talking with me. Take care." :
               "I’m having trouble responding right now. Please try again in a new session.")
           })));
-          if (endCall) {
+          if (endCall && !/[?？]/.test(publicReply)) {
             controller.enqueue(encodeEvent(openAiChunk(id, created, { tool_calls: [{ ...endCall, index: 0 }] })));
             sentToolCall = true;
           }
@@ -522,6 +543,11 @@ function adaptStream(upstream, tools, retryWithoutTools) {
         controller.enqueue(encodeEvent(openAiChunk(id, created, {}, sentToolCall ? "tool_calls" : "stop")));
         controller.enqueue(encoder.encode("data: [DONE]\n\n"));
         controller.close();
+        console.info(JSON.stringify({
+          event: "pierce_model_completed",
+          model: MODEL,
+          output: sentToolCall ? "tool" : publicReply ? "text" : "empty"
+        }));
       } catch {
         controller.error(new Error("upstream_stream_failed"));
       }
@@ -610,7 +636,7 @@ export async function handleCustomLlmRoute(request, env) {
   let rawBody;
   try {
     rawBody = await readBoundedJson(request);
-    input = safeRequest(rawBody);
+    input = safeRequest(rawBody, url.origin);
   } catch (error) {
     console.warn({
       event: "custom_llm_request_rejected",
@@ -620,7 +646,19 @@ export async function handleCustomLlmRoute(request, env) {
     return genericError(error instanceof RangeError ? 413 : 400, "invalid_request_error");
   }
 
-  if (input.forced_recap_send) return forcedVoiceRecapResponse(input.forced_recap_send);
+  if (input.forced_recap_send) {
+    try {
+      if (!await recordVoiceConfirmation(env, input.forced_recap_send)) {
+        return genericError(409, "voice_confirmation_unavailable");
+      }
+    } catch {
+      return genericError(503, "voice_confirmation_unavailable");
+    }
+  }
+  if (input.quietRecap || input.readback || input.forced_recap_send) {
+    console.info(JSON.stringify({ event: input.readback ? "voice_readback" : input.quietRecap ? "quiet_recap_form" : "voice_recap_confirmed" }));
+    return recapResponse(input);
+  }
 
   let upstream;
   try {

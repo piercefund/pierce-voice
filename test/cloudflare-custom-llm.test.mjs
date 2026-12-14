@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { handleElevenLabsToolRoute } from "../src/cloudflare-elevenlabs-tools.mjs";
 
 import {
   handleCustomLlmRoute,
@@ -246,9 +247,40 @@ test("forces recap delivery after the guest confirms the email address", async (
     ],
     tools: names.map((name) => ({ type: "function", function: { name, parameters: { type: "object" } } }))
   });
-  const response = await handleCustomLlmRoute(request(body), env(async () => {
-    throw new Error("The model should not choose whether to send the confirmed recap.");
-  }));
+  const mail = [];
+  let stored = JSON.stringify({ delivery_id: deliveryId, kind: "elevenlabs_web_recap", status: "active",
+    subject: "Test", body: "Test", expires_at: new Date(Date.now() + 60_000).toISOString() });
+  let version = 1;
+  const bindings = {
+    ...env(async () => stream({ response: "Confirm the address." })),
+    PIERCE_DATA: {
+      async get() { return { etag: String(version), text: async () => stored }; },
+      async put(key, data, options) {
+        assert.equal(options.onlyIf.etagMatches, String(version));
+        stored = data;
+        return { etag: String(++version) };
+      }
+    },
+    EMAIL: { async send(message) { mail.push(message.to); return { messageId: "fake" }; } }
+  };
+  const send = (email) => handleElevenLabsToolRoute(new Request("https://staging.example/tools/send-voice-recap", {
+    method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + SECRET },
+    body: JSON.stringify({ delivery_id: deliveryId, email, email_consent: true, email_confirmed: true })
+  }), bindings);
+  assert.equal((await send("voice@pierce.fond")).status, 403);
+  const corrected = [...body.messages, { role: "user", content: "Wait, that's wrong." }];
+  await (await handleCustomLlmRoute(request({ ...body, messages: corrected }), bindings)).text();
+  assert.equal(version, 1);
+  const response = await handleCustomLlmRoute(request(body), bindings);
+  assert.equal(version, 2);
+  assert.doesNotMatch(stored, /voice@/i);
+  assert.equal((await send("voice@pierce.fond")).status, 403);
+  assert.deepEqual(mail, []);
+  assert.equal((await send("voice@pierce.fund")).status, 200);
+  assert.equal((await send("voice@pierce.fund")).status, 200);
+  assert.equal((await send("voice@pierce.fond")).status, 403);
+  assert.deepEqual(mail, ["voice@pierce.fund"]);
+  assert.equal(JSON.parse(stored).voice_confirmation, undefined);
 
   const payloads = await ssePayloads(response);
   const toolCall = payloads.flatMap((payload) => payload.choices[0].delta.tool_calls || [])[0];
@@ -435,4 +467,116 @@ test("does not speak plain-text directory instructions or an assumed city", asyn
   const output = await response.text();
   assert.match(output, /What city and state are you in/);
   assert.doesNotMatch(output, /lookup resource directory|San Diego/);
+});
+
+test("website mode context is accepted only as history and reply logs omit the guest content", async (t) => {
+  const info = t.mock.method(console, "info", () => {});
+  const context = { id: "ctx", type: "function", function: { name: "contextual_update", arguments: "{}" } };
+  const messages = [
+    { role: "assistant", content: null, tool_calls: [context] },
+    { role: "tool", tool_call_id: "ctx", content: "Pierce website session mode: Quiet Mode (text only)." },
+    { role: "user", content: "Private career question" }
+  ];
+  let input;
+  const result = await handleCustomLlmRoute(request(baseBody({ messages })), env(async (model, body) => {
+    assert.equal(model, PIERCE_MODEL);
+    input = body;
+    return stream({ response: "Private answer" }, { tool_calls: [context] });
+  }));
+  assert.equal(result.status, 200);
+  const output = await result.text();
+  assert.match(output, /Private answer/);
+  assert.doesNotMatch(output, /contextual_update/);
+  assert.deepEqual(input.messages.slice(1), [{ ...messages[0], content: "" }, ...messages.slice(1)]);
+  assert.deepEqual(info.mock.calls.map(call => JSON.parse(call.arguments[0])), [
+    { event: "pierce_model_completed", model: PIERCE_MODEL, output: "text" }
+  ]);
+});
+
+test("website updates cannot become callable tools or bypass the history limits", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const run = t.mock.fn();
+  const tool = { type: "function", function: { name: "contextual_update", parameters: {} } };
+  const history = (name, args) => ({ messages: [{ role: "assistant", content: null,
+    tool_calls: [{ id: "ctx", type: "function", function: { name, arguments: args } }] }] });
+  for (const body of [{ tools: [tool] }, history("contextual_update_bad", "{}"),
+    history("contextual_update", {}), history("contextual_update", "x".repeat(16001))]) {
+    const response = await handleCustomLlmRoute(request(baseBody(body)), env(run));
+    assert.equal(response.status, 400);
+  }
+  assert.equal(run.mock.callCount(), 0);
+});
+
+test("Quiet Mode returns the verified current recap form without re-generating the link", async () => {
+  const id = "12345678-1234-4123-abcd-123456789abc";
+  const url = "https://staging.example/recap-email.html#" + id;
+  const toolHistory = (name, content) => [
+    { role: "assistant", content: null, tool_calls: [{ id: name, type: "function", function: { name, arguments: "{}" } }] },
+    { role: "tool", tool_call_id: name, content }
+  ];
+  const messages = [
+    ...toolHistory("contextual_update", "Pierce website session mode: Quiet Mode (text only)."),
+    { role: "user", content: "Bakery job\n\nMy career stage and strength (or skip): Punctual" },
+    { role: "assistant", content: "Would you like me to email you that recap?" },
+    { role: "user", content: "Yes" },
+    ...toolHistory("prepare_guest_recap", JSON.stringify({
+      ok: true, delivery_id: id, delivery_url: url, recap_preview: "Practice Monday."
+    }))
+  ];
+  let runs = 0;
+  const run = async () => { runs++; return stream({ response: "Continue" }); };
+  const ask = async (history) => ssePayloads(await handleCustomLlmRoute(request(baseBody({ messages: history })), env(run)));
+  const result = await ask(messages);
+  assert.equal(result[1].choices[0].delta.content, "Practice Monday.\n\n" + url);
+  assert.equal(result.at(-1).choices[0].finish_reason, "stop");
+  assert.equal(runs, 0);
+  for (const history of [
+    messages.slice(2),
+    [...messages, { role: "user", content: "Please change my next step." }],
+    messages.map(m => ({ ...m, content: m.content?.replace("Quiet Mode (text only)", "Voice Mode") ?? m.content })),
+    messages.map(m => ({ ...m, content: m.content?.replace("staging.example", "other.example") ?? m.content }))
+  ]) {
+    const fallback = await ask(history);
+    assert.equal(fallback[1].choices[0].delta.content, "Continue");
+  }
+  assert.equal(runs, 4);
+});
+
+test("a follow-up question cannot be paired with an end_call action", async () => {
+  const body = baseBody({
+    messages: [{ role: "assistant", content: "Would you like me to email you that recap?" },
+      { role: "user", content: "No email. I need interview practice." }],
+    tools: [{ type: "function", function: { name: "end_call", parameters: {} } }]
+  });
+  const response = await handleCustomLlmRoute(request(body), env(async (_, input) => {
+    assert.equal(input.tools[0].function.name, "end_call");
+    return stream({ response: "Would you like a second tip?" },
+      { tool_calls: [{ id: "end", function: { name: "end_call", arguments: {} } }] });
+  }));
+  const chunks = await ssePayloads(response);
+  assert.match(JSON.stringify(chunks), /second tip/);
+  assert.doesNotMatch(JSON.stringify(chunks), /end_call/);
+  assert.equal(chunks.at(-1).choices[0].finish_reason, "stop");
+});
+
+test("web voice reads back an address before allowing a confirmation", async () => {
+  const messages = [
+    { role: "assistant", content: null, tool_calls: [{ id: "mode", function: { name: "contextual_update", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "mode", content: "Pierce website session mode: Voice Mode (microphone and spoken responses)." },
+    { role: "user", content: "Yes, email my recap." },
+    { role: "assistant", content: null, tool_calls: [{ id: "prep", function: { name: "prepare_guest_recap", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "prep", content: JSON.stringify({ok:true, delivery_id:crypto.randomUUID()}) },
+    { role: "assistant", content: "What is your address?" },
+    { role: "user", content: "My email address is voice at pierce dot fund." }
+  ];
+  const ready = await handleCustomLlmRoute(request(baseBody({ messages: messages.slice(0,5) })),env(async()=>assert.fail()));
+  assert.match(await ready.text(), /Please say or spell/);
+  const correction = [...messages.slice(0,-1), { role: "user", content: "The first part is V, O, I, C, E, at, P, I, E, R, C, E, dot, F, U, N, D." }];
+  const corrected = await handleCustomLlmRoute(request(baseBody({ messages: correction })),env(async()=>assert.fail()));
+  assert.match(await corrected.text(), /I heard voice at pierce dot fund/);
+  const result = await handleCustomLlmRoute(request(baseBody({ messages })),env(async()=>assert.fail()));
+  const output = await result.text();
+  assert.match(output,/I heard voice at pierce dot fund/);
+  assert.match(output,/Is that correct/);
+  assert.doesNotMatch(output,/send_voice_recap/);
 });

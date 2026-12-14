@@ -226,11 +226,14 @@ export async function handleElevenLabsToolRoute(request, env, fetchImpl = fetch)
       if (body.email_confirmed !== true || body.email_consent !== true) {
         return response({ ok: false, error: "Email consent and address confirmation are required." }, 400);
       }
+      if (env.PIERCE_ENV === "staging" && body.email?.trim().toLowerCase() !== TEST_RECAP_RECIPIENT) {
+        return response({ ok: false, error: "Staging test inbox required." }, 403);
+      }
       return await emailGuestTakeaway({
         delivery_id: body.delivery_id,
         guest_email: body.email,
         email_consent: true
-      }, env, { requiredKind: WEB_RECAP_KIND });
+      }, env, { requiredKind: WEB_RECAP_KIND, requireVoiceConfirmation: true });
     }
     if (pathname === GUEST_RECAP_ROUTE) {
       if (body.email_consent !== true) {
@@ -264,10 +267,18 @@ export async function handleElevenLabsToolRoute(request, env, fetchImpl = fetch)
       if (!recommendedResources.length && !fields.some(([, value]) => value)) {
         return response({ ok: false, error: "Include at least one concrete detail from the session and retry once." }, 400);
       }
+      const formatted = formatCareerRecap(fields.filter(([, value]) => value), {
+        recommendedResources, recommendedEventId: eventLine?.[1].toLowerCase()
+      });
       const recap = await createGuestTakeaway(env, {
         kind: WEB_RECAP_KIND,
         subject: "Your Pierce career session recap",
-        ...formatCareerRecap(fields.filter(([, value]) => value), { recommendedResources, recommendedEventId: eventLine?.[1].toLowerCase() })
+        body: formatted.body,
+        html: formatted.html,
+        summaryFields: {
+          goal: fields[0][1], strengths: fields[1][1], next_step: fields[3][1],
+          recommended_resource: formatted.recommendedResource
+        }
       });
       if (!recap.email_available) return response({ ok: false, error: "Recap delivery is unavailable." }, 503);
       const link = new URL("/recap-email.html", request.url);

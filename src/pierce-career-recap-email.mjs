@@ -108,5 +108,5 @@ export function formatCareerRecap(fields, { preparedAt = new Date(), recommended
       </div>
     </div>
   </body></html>`;
-  return { body, html };
+  return { body, html, recommendedResource: recommendations[0]?.resource.name ?? null };
 }
