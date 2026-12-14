@@ -182,3 +182,16 @@ test("voice send fails closed for expired proof, missing readback and concurrent
   stored.voice_confirmation = { expires_at: Date.now() - 1, recipient_hash: "expired" };
   assert.equal((await send()).status, 403);
 });
+
+test("cybersecurity surfaces the local IT bridge with its workload and age limits", async () => {
+  for (const [age,location,expected] of [[32,"San Diego, CA",true],[22,"San Diego, CA",false],[32,"Denver, CO",false]]) {
+    const res = await handleElevenLabsToolRoute(toolRequest("/tools/lookup-resource-directory",
+      {query:"cybersecurity",location,age}),{ELEVENLABS_TOOL_BEARER_TOKEN:SECRET});
+    const match = (await res.json()).results.find(r=>r.key==="climb_hire_san_diego");
+    assert.equal(!!match,expected);
+    if (match) {
+      assert.equal(match.program.name,"IT Support training");
+      assert.match(match.program.note,/20 hours/);
+    }
+  }
+});

@@ -97,3 +97,49 @@ test("backup key restores a lost code locally without storing either secret", as
   assert.equal((await post("delete", { deletion_code: saved.recovery_key, confirmation: "DELETE" })).status, 404);
   assert.equal((await post("delete", { deletion_code: restored, confirmation: "DELETE" })).status, 200);
 });
+
+test("plain guidance from the staging procedure keeps both approved IT links and all three actions", async () => {
+  const {post,objects}=fixture();
+  const prepared = await post("prepare",{
+    career_goal:"Transition from retail to cybersecurity through IT support",
+    guidance:"Start with self-paced, low-cost online IT support certificates via CareerOneStop to fit a schedule of three hours per week and a $100 budget, keeping Climb Hire San Diego in mind for a more intensive program later.",
+    next_step:"Spend three hours next week: one hour searching CareerOneStop, one hour updating LinkedIn, and one hour contacting a mentor.",
+    email_consent:true
+  });
+  assert.equal(prepared.status,200);
+  const delivery=JSON.parse([...objects.values()][0]);
+  for (const text of [delivery.body,delivery.html]) {
+    assert.match(text,/careeronestop.org.*find-local-training/);
+    assert.match(text,/climbhire.co\/job-training-programs-san-diego/);
+    assert.match(text,/20 hours a week/);
+    assert.match(text,/Seven-day plan/);
+    assert.match(text,/contacting a mentor/);
+  }
+});
+
+test("short partner name with a plural seven-day timeframe keeps both approved IT links and all three actions", async () => {
+  const {post,objects}=fixture();
+  const prepared = await post("prepare",{
+    career_goal:"Transition from retail to cybersecurity through IT support",
+    guidance:"Start with self-paced, low-cost online IT support certificates via CareerOneStop to fit a schedule of three hours per week and a $100 budget, keeping Climb Hire in mind as a future option when more time is available.",
+    next_step:"Complete a three-hour action plan over the next seven days: one hour searching CareerOneStop, one hour updating LinkedIn, and one hour contacting a mentor.",
+    email_consent:true
+  });
+  assert.equal(prepared.status,200);
+  const delivery=JSON.parse([...objects.values()][0]);
+  for (const text of [delivery.body,delivery.html]) {
+    assert.match(text,/careeronestop.org.*find-local-training/);
+    assert.match(text,/climbhire.co\/job-training-programs-san-diego/);
+    assert.match(text,/20 hours a week/);
+    assert.match(text,/Seven-day plan/);
+    assert.match(text,/contacting a mentor/);
+  }
+});
+
+test("a declined Climb Hire mention cannot become a fallback link", async () => {
+  const {post,objects}=fixture();
+  const result=await post("prepare",{career_goal:"IT support",guidance:"Skip Climb Hire and study independently.",next_step:"Review one course.",email_consent:true});
+  assert.equal(result.status,200);
+  const delivery=JSON.parse([...objects.values()][0]);
+  for (const text of [delivery.body,delivery.html]) assert.doesNotMatch(text,/climbhire\.co/);
+});

@@ -50,27 +50,40 @@ export function formatCareerRecap(fields, { preparedAt = new Date(), recommended
   // recap entirely.
   const verifiedEvent = event && verifyUrl(event.url).status === "pass" ? event : null;
   const eventDetails = verifiedEvent ? [verifiedEvent.name, verifiedEvent.organizer, verifiedEvent.format, verifiedEvent.when, verifiedEvent.location, verifiedEvent.description] : [];
-  const candidates = recommendedResources.length ? recommendedResources : [fields
-    .filter(([label]) => label === "Guidance" || label === "Next step")
-    .map(([, value]) => value).join(" ")];
-  let recommendation;
+  // A recap procedure may return plain prose instead of resource headers.
+  // Resolve names against the directory only. Never turn a guest URL into a link.
+  const guidance = fields.filter(([label]) => ["Guidance", "Next step", "Seven-day plan"].includes(label))
+    .map(([, value]) => value).join(" ");
+  const goal = fields.find(([label]) => label === "Career goal")?.[1] || "";
+  const training = /\b(?:training|certificates?|courses?|certification|study)\b/i.test(guidance);
+  const finder = /\bCareerOneStop\b/i.test(guidance) && training;
+  const declinedClimb = /\b(?:skip|avoid|exclude|omit|declined?|don['’]t|do not|not interested in)\b[^.!?]{0,40}Climb Hire|Climb Hire[^.!?]{0,35}\b(?:declined|ineligible|not a fit|ruled out)\b/i.test(guidance);
+  const support = /\bClimb Hire\b/i.test(guidance) &&
+    !declinedClimb &&
+    /\b(?:IT support|help desk|cyber ?security)\b/i.test(goal + " " + guidance) &&
+    !/\b(?:apprenticeship|job search accelerator)\b/i.test(guidance);
+  const candidates = [
+    ...(finder ? ["CareerOneStop Local Training Finder"] : []),
+    ...(support ? ["Climb Hire San Diego — IT Support training"] : []),
+    ...recommendedResources,
+    ...(!recommendedResources.length && !finder && !support ? [guidance] : [])
+  ];
+  const recommendations = [];
   for (const candidate of candidates) {
-    recommendation = matchRecommendation(candidate);
-    if (recommendation) break;
+    const match = matchRecommendation(candidate);
+    if (declinedClimb && match?.resource === PIERCE_APPROVED_RESOURCES.climb_hire_san_diego) continue;
+    if (finder && match?.resource.name === "CareerOneStop") continue;
+    if (!match || recommendations.some(item => item.resource === match.resource)) continue;
+    const urls = [match.resource.url, match.resource.contactUrl, match.program?.url].filter(Boolean);
+    if (urls.length && urls.every(url => verifyUrl(url).status === "pass")) recommendations.push(match);
+    if (recommendations.length === 3) break;
   }
-  const recommendations = (() => {
-    if (!recommendation) return [];
-    // Task 11 gate: the recap only links a resource whose web URLs are
-    // approved and well formed. An unverified resource falls back to the
-    // "no verified resource link" line instead of reaching the guest.
-    const urls = [recommendation.resource.url, recommendation.resource.contactUrl, recommendation.program?.url].filter(Boolean);
-    return urls.length && urls.every((url) => verifyUrl(url).status === "pass") ? [recommendation] : [];
-  })();
+  const heading = recommendations.length > 1 ? "Recommended resources" : "Recommended resource";
   const body = [
     "Your Pierce career session recap",
     `Session recap prepared: ${recapTime}`,
     ...fields.map(([label, value]) => `${label}: ${value}`),
-    ["Recommended resource", ...(recommendations.length
+    [heading, ...(recommendations.length
       ? recommendations.flatMap(({ resource, program, contact }) => [resource.name, resource.description, program?.note || resource.eligibility,
         ...contact.map(([label, value, href]) => `${label}: ${label === "Program" ? `${value} (${href})` : value}`)])
       : [NO_VERIFIED_RESOURCE])].filter(Boolean).join("\n"),
@@ -82,7 +95,7 @@ export function formatCareerRecap(fields, { preparedAt = new Date(), recommended
     `<h2 style="font-size:18px;margin:20px 0 6px">${escapeHtml(label)}</h2><p style="margin:0;white-space:pre-wrap">${escapeHtml(value)}</p>`
   ).join("");
   const resourceCard = `<div style="background:#e8f6fa;padding:20px;margin-top:24px;border:1px solid #d8e4e7;border-radius:16px">
-    <h2 style="font-size:18px;margin:0 0 8px">Recommended resource</h2>
+    <h2 style="font-size:18px;margin:0 0 8px">${heading}</h2>
     ${recommendations.length ? recommendations.map(({ resource, program, contact }) => `<p style="margin:12px 0 0"><strong>${escapeHtml(resource.name)}</strong><br>${escapeHtml(resource.description)}</p>
     ${(program?.note || resource.eligibility) ? `<p>${escapeHtml(program?.note || resource.eligibility)}</p>` : ""}
     <p style="margin-bottom:0">${contact.map(([label, value, href]) =>

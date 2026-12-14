@@ -1,3 +1,4 @@
+import { startVoiceClock } from "./pierce-voice-clock.js";
 import { installSummaryControls } from "./pierce-summary.js";
 import { quietRouting, findRecapLink } from "./pierce-quiet-routing.js";
 
@@ -56,7 +57,7 @@ if (location.pathname === "/") {
   let draftingRecap;
   let draftingRecapReady = false;
   let quietReplyTimer;
-  let lastStagingQuietReply;
+  let lastQuietReply;
   let openQuestion = "";
   let resumeQuestion = "";
   let guestEnded = false;
@@ -179,12 +180,14 @@ if (location.pathname === "/") {
     let openingMessage;
     let guestHasReplied = false;
     let closeAfterSpeech = false;
+    let stopClock;
+    let confirmingAddress = false;
     let conversation;
     status.textContent = "Connecting to Pierce…";
     const { Conversation } = await import("https://esm.sh/@elevenlabs/client@1.38.0");
-    const stagingText = textOnly && Boolean(quietConnection.sessionOptions.signedUrl);
+    const streamText = textOnly;
     let streamedReply = "";
-    lastStagingQuietReply = undefined;
+    lastQuietReply = undefined;
     const handleMessage = ({ source, message }) => {
       if (source === "user") {
         guestHasReplied = true;
@@ -196,9 +199,12 @@ if (location.pathname === "/") {
         if (normalized === openingMessage) return;
         openingMessage = normalized;
       }
-      if (stagingText && source === "ai" && message) {
-        if (message.trim() === lastStagingQuietReply) return;
-        lastStagingQuietReply = message.trim();
+      if (streamText && source === "ai" && message) {
+        if (message.trim() === lastQuietReply) return;
+        lastQuietReply = message.trim();
+      }
+      if (!textOnly && source === "ai") {
+        confirmingAddress = /(?:@|\bat\b.*\bdot\b|email address|spell.*address)/i.test(message || "");
       }
       showMessage(source, message, textOnly);
       if (textOnly && source === "ai" && message && quietReplyTimer) {
@@ -215,7 +221,7 @@ if (location.pathname === "/") {
       ...(quietConnection.sessionOptions.signedUrl ? quietConnection.sessionOptions : { agentId }),
       textOnly,
       onMessage: handleMessage,
-      ...(stagingText ? {
+      ...(streamText ? {
         onAgentChatResponsePart: ({ type, text = "" }) => {
           if (type === "start") streamedReply = text;
           if (type === "delta") streamedReply += text;
@@ -234,6 +240,7 @@ if (location.pathname === "/") {
         });
       },
       onDisconnect: () => {
+        stopClock?.();
         if (session && session !== conversation) return;
         clearTimeout(quietReplyTimer);
         quietReplyTimer = undefined;
@@ -262,6 +269,20 @@ if (location.pathname === "/") {
     session.sendContextualUpdate(textOnly
       ? "Pierce website session mode: Quiet Mode (text only). The website already asked for career stage and strength. Read the guest’s goal and check-in answer together, then respond to the goal. After the guest accepts an email recap, return the exact delivery URL."
       : "Pierce website session mode: Voice Mode (microphone and spoken responses). Use the phone recap flow: offer email aloud, ask for the address by voice, confirm it, and send directly. Do not offer or read a recap link.");
+    if (!textOnly) {
+      stopClock = startVoiceClock((seconds, notice) => {
+        if (session !== conversation) return;
+        status.textContent = notice;
+        if (seconds === 900 && !confirmingAddress && !closeAfterSpeech) {
+          conversation.sendContextualUpdate("Pierce website time notice. On the next natural reply only, say we have about five minutes left if not already announced. Skip during email confirmation, goodbye or a later wrap-up notice. This is not consent.");
+        }
+        if ([960, 1140].includes(seconds) && !confirmingAddress && !closeAfterSpeech) {
+          conversation.sendContextualUpdate(seconds === 1140
+            ? "Pierce website closing window. Finish by 19:30. Close briefly after any pending confirmation. Never treat time as consent."
+            : "Pierce website voice wrap-up window. Four minutes remain. On the next reply, briefly recap the goal and next step. Honor any refusal and finish any pending confirmation. This is not guest consent.");
+        }
+      });
+    }
     call.textContent = "End session";
     status.textContent = textOnly ? "Text session connected." : "Voice session connected.";
   }
@@ -354,7 +375,7 @@ if (location.pathname === "/") {
         }, 25000);
       }
       try {
-        lastStagingQuietReply = undefined;
+        lastQuietReply = undefined;
         session.sendUserMessage(outgoing);
         resumeQuestion = "";
         newChat.hidden = true;

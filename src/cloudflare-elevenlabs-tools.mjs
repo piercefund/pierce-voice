@@ -161,9 +161,10 @@ function lookupResources(body) {
   // Task 11 gate: verify every ranked recommendation for location, dates,
   // eligibility, and approved URLs before it reaches the model or caller.
   // Anything that fails a check is dropped here, never returned.
-  const guest = { location };
+  const guest = { location, age: body.age };
   const selected = [];
-  for (const { resource } of ranked.slice(0, limit)) {
+  for (const { resource } of ranked) {
+    if (selected.length >= limit) break;
     const recommendation = recommendationFromResource(resource.key, resource.program?.name);
     if (recommendation && verifyRecommendation(recommendation, guest).ok) {
       selected.push(resource);
@@ -239,7 +240,8 @@ export async function handleElevenLabsToolRoute(request, env, fetchImpl = fetch)
       if (body.email_consent !== true) {
         return response({ ok: false, error: "Email consent is required." }, 400);
       }
-      const [guidance, ...draftParts] = String(body.guidance || "").split(/(?:^|\n)\s*Email draft:[ \t]*/i);
+      const [withPlan, ...draftParts] = String(body.guidance || "").split(/(?:^|\n)\s*Email draft:[ \t]*/i);
+      const [guidance, plan] = withPlan.split(/\n[ \t]*Seven-day plan:[ \t]*/i, 2);
       const eventLine = /^[ \t]*Recommended event:[ \t]*([a-z0-9-]+)[ \t]*\r?$/im.exec(guidance);
       const recapGuidance = eventLine ? guidance.replace(eventLine[0], "").trimStart() : guidance.trimStart();
       const resourceHeader = /^(?:[ \t]*Recommended resource:[ \t]*[^\r\n]+(?:\r?\n|$))+/i.exec(recapGuidance)?.[0] || "";
@@ -252,8 +254,13 @@ export async function handleElevenLabsToolRoute(request, env, fetchImpl = fetch)
         ["Strength", recapText(body.strength, 240)],
         ["Guidance", recapText(recapGuidance.slice(resourceHeader.length), 450)],
         ["Next step", recapText(body.next_step, 280)],
-        ["Email draft", draft]
+        ["Email draft", draft],
+        ["Seven-day plan", recapText(plan, 700)]
       ];
+      if (!fields[5][1] && /\b(?:this week|next week|(?:seven|7)[ -]days?)\b/i.test(fields[3][1]) &&
+          (fields[3][1].match(/\b(?:one|an?|\d+) hours?\b/gi) || []).length >= 2) {
+        fields[3][0] = "Seven-day plan";
+      }
       const goal = normalizedPhrase(fields[0][1]);
       const recommendationText = normalizedPhrase([...recommendedResources, fields[2][1], fields[3][1]].join(" "));
       if (/\bsan diego\b/.test(goal) && /\barchitectural drafting\b/.test(goal) &&
@@ -283,7 +290,7 @@ export async function handleElevenLabsToolRoute(request, env, fetchImpl = fetch)
       if (!recap.email_available) return response({ ok: false, error: "Recap delivery is unavailable." }, 503);
       const link = new URL("/recap-email.html", request.url);
       link.hash = recap.delivery_id;
-      const preview = fields.filter(([label, value]) => value && ["Career goal", "Guidance", "Next step"].includes(label))
+      const preview = fields.filter(([label, value]) => value && ["Career goal", "Guidance", "Next step", "Seven-day plan"].includes(label))
         .map(([label, value]) => `${label}: ${value}`).join("\n");
       return response({ ok: true, delivery_id: recap.delivery_id, delivery_url: link.href, recap_preview: preview });
     }
