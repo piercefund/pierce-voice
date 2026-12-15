@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { handleElevenLabsToolRoute } from "../src/cloudflare-elevenlabs-tools.mjs";
 
 import {
   handleCustomLlmRoute,
@@ -246,9 +247,40 @@ test("forces recap delivery after the guest confirms the email address", async (
     ],
     tools: names.map((name) => ({ type: "function", function: { name, parameters: { type: "object" } } }))
   });
-  const response = await handleCustomLlmRoute(request(body), env(async () => {
-    throw new Error("The model should not choose whether to send the confirmed recap.");
-  }));
+  const mail = [];
+  let stored = JSON.stringify({ delivery_id: deliveryId, kind: "elevenlabs_web_recap", status: "active",
+    subject: "Test", body: "Test", expires_at: new Date(Date.now() + 60_000).toISOString() });
+  let version = 1;
+  const bindings = {
+    ...env(async () => stream({ response: "Confirm the address." })),
+    PIERCE_DATA: {
+      async get() { return { etag: String(version), text: async () => stored }; },
+      async put(key, data, options) {
+        assert.equal(options.onlyIf.etagMatches, String(version));
+        stored = data;
+        return { etag: String(++version) };
+      }
+    },
+    EMAIL: { async send(message) { mail.push(message.to); return { messageId: "fake" }; } }
+  };
+  const send = (email) => handleElevenLabsToolRoute(new Request("https://staging.example/tools/send-voice-recap", {
+    method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + SECRET },
+    body: JSON.stringify({ delivery_id: deliveryId, email, email_consent: true, email_confirmed: true })
+  }), bindings);
+  assert.equal((await send("voice@pierce.fond")).status, 403);
+  const corrected = [...body.messages, { role: "user", content: "Wait, that's wrong." }];
+  await (await handleCustomLlmRoute(request({ ...body, messages: corrected }), bindings)).text();
+  assert.equal(version, 1);
+  const response = await handleCustomLlmRoute(request(body), bindings);
+  assert.equal(version, 2);
+  assert.doesNotMatch(stored, /voice@/i);
+  assert.equal((await send("voice@pierce.fond")).status, 403);
+  assert.deepEqual(mail, []);
+  assert.equal((await send("voice@pierce.fund")).status, 200);
+  assert.equal((await send("voice@pierce.fund")).status, 200);
+  assert.equal((await send("voice@pierce.fond")).status, 403);
+  assert.deepEqual(mail, ["voice@pierce.fund"]);
+  assert.equal(JSON.parse(stored).voice_confirmation, undefined);
 
   const payloads = await ssePayloads(response);
   const toolCall = payloads.flatMap((payload) => payload.choices[0].delta.tool_calls || [])[0];
@@ -436,3 +468,279 @@ test("does not speak plain-text directory instructions or an assumed city", asyn
   assert.match(output, /What city and state are you in/);
   assert.doesNotMatch(output, /lookup resource directory|San Diego/);
 });
+
+test("website mode context is accepted only as history and reply logs omit the guest content", async (t) => {
+  const info = t.mock.method(console, "info", () => {});
+  const context = { id: "ctx", type: "function", function: { name: "contextual_update", arguments: "{}" } };
+  const messages = [
+    { role: "assistant", content: null, tool_calls: [context] },
+    { role: "tool", tool_call_id: "ctx", content: "Pierce website session mode: Quiet Mode (text only)." },
+    { role: "user", content: "Private career question" }
+  ];
+  let input;
+  const result = await handleCustomLlmRoute(request(baseBody({ messages })), env(async (model, body) => {
+    assert.equal(model, PIERCE_MODEL);
+    input = body;
+    return stream({ response: "Private answer" }, { tool_calls: [context] });
+  }));
+  assert.equal(result.status, 200);
+  const output = await result.text();
+  assert.match(output, /Private answer/);
+  assert.doesNotMatch(output, /contextual_update/);
+  assert.deepEqual(input.messages.slice(1), [{ ...messages[0], content: "" }, ...messages.slice(1)]);
+  assert.deepEqual(info.mock.calls.map(call => JSON.parse(call.arguments[0])), [
+    { event: "pierce_model_completed", model: PIERCE_MODEL, output: "text" }
+  ]);
+});
+
+test("website updates cannot become callable tools or bypass the history limits", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const run = t.mock.fn();
+  const tool = { type: "function", function: { name: "contextual_update", parameters: {} } };
+  const history = (name, args) => ({ messages: [{ role: "assistant", content: null,
+    tool_calls: [{ id: "ctx", type: "function", function: { name, arguments: args } }] }] });
+  for (const body of [{ tools: [tool] }, history("contextual_update_bad", "{}"),
+    history("contextual_update", {}), history("contextual_update", "x".repeat(16001))]) {
+    const response = await handleCustomLlmRoute(request(baseBody(body)), env(run));
+    assert.equal(response.status, 400);
+  }
+  assert.equal(run.mock.callCount(), 0);
+});
+
+test("Quiet Mode returns the verified current recap form without re-generating the link", async () => {
+  const id = "12345678-1234-4123-abcd-123456789abc";
+  const url = "https://staging.example/recap-email.html#" + id;
+  const toolHistory = (name, content) => [
+    { role: "assistant", content: null, tool_calls: [{ id: name, type: "function", function: { name, arguments: "{}" } }] },
+    { role: "tool", tool_call_id: name, content }
+  ];
+  const messages = [
+    ...toolHistory("contextual_update", "Pierce website session mode: Quiet Mode (text only)."),
+    { role: "user", content: "Bakery job\n\nMy career stage and strength (or skip): Punctual" },
+    { role: "assistant", content: "Would you like me to email you that recap?" },
+    { role: "user", content: "Yes" },
+    ...toolHistory("prepare_guest_recap", JSON.stringify({
+      ok: true, delivery_id: id, delivery_url: url, recap_preview: "Practice Monday."
+    }))
+  ];
+  let runs = 0;
+  const run = async () => { runs++; return stream({ response: "Continue" }); };
+  const ask = async (history) => ssePayloads(await handleCustomLlmRoute(request(baseBody({ messages: history })), env(run)));
+  const result = await ask(messages);
+  assert.equal(result[1].choices[0].delta.content, "Practice Monday.\n\n" + url);
+  assert.equal(result.at(-1).choices[0].finish_reason, "stop");
+  assert.equal(runs, 0);
+  for (const history of [
+    messages.slice(2),
+    [...messages, { role: "user", content: "Please change my next step." }],
+    messages.map(m => ({ ...m, content: m.content?.replace("Quiet Mode (text only)", "Voice Mode") ?? m.content })),
+    messages.map(m => ({ ...m, content: m.content?.replace("staging.example", "other.example") ?? m.content }))
+  ]) {
+    const fallback = await ask(history);
+    assert.equal(fallback[1].choices[0].delta.content, "Continue");
+  }
+  assert.equal(runs, 4);
+});
+
+test("a follow-up question cannot be paired with an end_call action", async () => {
+  const body = baseBody({
+    messages: [{ role: "assistant", content: "Would you like me to email you that recap?" },
+      { role: "user", content: "No email. I need interview practice." }],
+    tools: [{ type: "function", function: { name: "end_call", parameters: {} } }]
+  });
+  const response = await handleCustomLlmRoute(request(body), env(async (_, input) => {
+    assert.equal(input.tools[0].function.name, "end_call");
+    return stream({ response: "Would you like a second tip?" },
+      { tool_calls: [{ id: "end", function: { name: "end_call", arguments: {} } }] });
+  }));
+  const chunks = await ssePayloads(response);
+  assert.match(JSON.stringify(chunks), /second tip/);
+  assert.doesNotMatch(JSON.stringify(chunks), /end_call/);
+  assert.equal(chunks.at(-1).choices[0].finish_reason, "stop");
+});
+
+test("web voice reads back an address before allowing a confirmation", async () => {
+  const messages = [
+    { role: "assistant", content: null, tool_calls: [{ id: "mode", function: { name: "contextual_update", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "mode", content: "Pierce website session mode: Voice Mode (microphone and spoken responses)." },
+    { role: "user", content: "Yes, email my recap." },
+    { role: "assistant", content: null, tool_calls: [{ id: "prep", function: { name: "prepare_guest_recap", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "prep", content: JSON.stringify({ok:true, delivery_id:crypto.randomUUID()}) },
+    { role: "assistant", content: "What is your address?" },
+    { role: "user", content: "My email address is voice at pierce dot fund." }
+  ];
+  const ready = await handleCustomLlmRoute(request(baseBody({ messages: messages.slice(0,5) })),env(async()=>assert.fail()));
+  assert.match(await ready.text(), /Please say or spell/);
+  const correction = [...messages.slice(0,-1), { role: "user", content: "The first part is V, O, I, C, E, at, P, I, E, R, C, E, dot, F, U, N, D." }];
+  const corrected = await handleCustomLlmRoute(request(baseBody({ messages: correction })),env(async()=>assert.fail()));
+  assert.match(await corrected.text(), /I heard voice at pierce dot fund/);
+  const result = await handleCustomLlmRoute(request(baseBody({ messages })),env(async()=>assert.fail()));
+  const output = await result.text();
+  assert.match(output,/I heard voice at pierce dot fund/);
+  assert.match(output,/Is that correct/);
+  assert.doesNotMatch(output,/send_voice_recap/);
+});
+
+test("long voice sessions distinguish a spelling correction, partial domain and refusal", async () => {
+  const messages = [
+    ...Array.from({length: 54}, (_, i) => ({role: i % 2 ? "assistant" : "user", content: "Interview practice."})),
+    { role: "assistant", content: null, tool_calls: [{ id: "mode", function: { name: "contextual_update", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "mode", content: "Pierce website session mode: Voice Mode (microphone and spoken responses)." },
+    { role: "user", content: "Please email a recap." },
+    { role: "assistant", content: null, tool_calls: [{ id: "prep", function: { name: "prepare_guest_recap", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "prep", content: JSON.stringify({ok:true,delivery_id:crypto.randomUUID()}) },
+    { role: "assistant", content: "I heard voice at pearce dot fund. Is that correct?" }
+  ];
+  for (const [content, expected] of [
+    ["No, it’s voice at P, I, E, R, C, E-", /spell the entire address/],
+    ["Uh, no, that’s incorrect. It’s, um, voice at p- pearce.fund.", /spell the entire address/],
+    ["No, it’s voice at P, I, E, R, C, E dot F, U, N, D.", /voice at pierce dot fund/],
+    ["No, that’s incorrect. It’s voice at Pierce dot fund. That’s F-U-N-D.", /voice at pierce dot fund/],
+    ["voice at pearce dot fond. That's F-U-N-D.", /spell the entire address/],
+    ["No, it is voice at P-I-E-R-C-E dot F-U-N-D.", /voice at pierce dot fund/],
+    ["voice@two-part.fund", /voice at two-part dot fund/],
+    ["voice at pearce dot fund", /voice at pearce dot fund/],
+    ["Actually, please don't send it.", /won’t send/]
+  ]) {
+    const res = await handleCustomLlmRoute(request(baseBody({ messages:[...messages,{role:"user",content}] })),env(async()=>assert.fail()));
+    const output = await res.text();
+    assert.match(output,expected);
+    assert.doesNotMatch(output,/send_voice_recap/);
+  }
+});
+
+test("a San Diego career change keeps both directory links and the weekly plan through preparation", async () => {
+  const name = "prepare_guest_recap";
+  const goal = "I’m 32, living in San Diego. I want IT support on my way to cybersecurity. I have three hours a week.";
+  for (const [description, include] of [[goal,true],[goal.replace("32","45"),false],[goal.replace("San Diego","Denver"),false],[goal+" Please skip Climb Hire.",false]]) {
+    const messages = [
+      {role:"user",content:description},
+      {role:"assistant",content:"Try the CareerOneStop Local Training Finder. Would you like me to email you that recap?"},
+      {role:"user",content:"Yes, please."}
+    ];
+    const args = {email_consent:true,career_goal:"Cybersecurity via IT support",strength:"Communication",
+      guidance:"Study three hours a week.\nSeven-day plan: Search for training, update LinkedIn and message a mentor.",
+      next_step:"Message one person this week."};
+    const tools = [{ type:"function",function:{name,parameters:{type:"object"}} }];
+    const result = await handleCustomLlmRoute(request(baseBody({messages,tools})),env(async()=>stream({
+      tool_calls:[{id:"prepare",type:"function",function:{name,arguments:JSON.stringify(args)}}]
+    })));
+    const call = (await ssePayloads(result)).flatMap(p=>p.choices[0].delta.tool_calls || [])[0];
+    const payload = JSON.parse(call.function.arguments);
+    let stored;
+    const response = await handleElevenLabsToolRoute(new Request("https://staging.example/tools/prepare-guest-recap",{
+      method:"POST",headers:{authorization:"Bearer "+SECRET,"content-type":"application/json"},body:JSON.stringify(payload)
+    }),{ELEVENLABS_TOOL_BEARER_TOKEN:SECRET,EMAIL:{send(){assert.fail()}},PIERCE_DATA:{
+      async put(key,value){stored=JSON.parse(value);return {etag:"test"};}
+    }});
+    assert.equal(response.status,200);
+    for (const text of [stored.body,stored.html]) {
+      assert.match(text,/careeronestop.org.*find-local-training/);
+      assert.equal(text.includes("climbhire.co/job-training-programs-san-diego"),include);
+      assert.equal(text.includes("20 hours a week"),include);
+      assert.match(text,/Seven-day plan/);
+      assert.match(text,/update LinkedIn/);
+      assert.doesNotMatch(text,/it-apprenticeship|no verified resource/);
+    }
+  }
+});
+
+test("spelling just before preparation gets one readback and only a verified send gets a goodbye", async () => {
+  const tool = (name, result) => [
+    {role:"assistant",content:null,tool_calls:[{id:name,function:{name,arguments:"{}"}}]},
+    {role:"tool",tool_call_id:name,content:result}
+  ];
+  const history = [
+    ...tool("contextual_update","Pierce website session mode: Voice Mode (microphone and spoken responses)."),
+    {role:"user",content:"Please email me the recap."},
+    {role:"assistant",content:"Please spell the entire address."},
+    {role:"user",content:"V-O-I-C-E @ P-I-E-R-C-E dot F-U-N-D."},
+    ...tool("prepare_guest_recap",JSON.stringify({ok:true,delivery_id:crypto.randomUUID()}))
+  ];
+  const respond = async messages => (await handleCustomLlmRoute(request(baseBody({messages})),env(async()=>stream({response:"No delivery confirmed."})))).text();
+  const first = await respond(history);
+  assert.match(first,/voice at pierce dot fund/);
+  assert.doesNotMatch(first,/send_voice_recap|Please say or spell/);
+  for (const ok of [true,false]) {
+    const answer = await respond([...history,{role:"assistant",content:"I heard voice at pierce dot fund. Is that correct?"},{role:"user",content:"Yes."},
+      ...tool("send_voice_recap",JSON.stringify({ok,email_status:ok?"sent":"failed"}))]);
+    assert.equal(answer.includes("Your recap was emailed. Thanks for talking with me. Take care."),ok);
+  }
+});
+
+test("San Marcos student context reaches the model across turns without naming a partner", async () => {
+  for (const [intro,expected] of [["I'm 17 and a junior in high school. I live in San Marcos, California.",true],
+    ["I'm 17 in high school in San Marcos, TX.",false],["I'm 22 in community college in San Marcos, CA.",false],
+    ["I'm 17 and dropped out of high school in San Marcos, CA.",false]]) {
+    let policy;
+    const messages = [{role:"user",content:intro},{role:"assistant",content:"What interests you?"},{role:"user",content:"I want to learn AI and get a paid internship."}];
+    const res = await handleCustomLlmRoute(request(baseBody({messages})),env(async (_,input)=>{
+      policy=input.messages[0].content;
+      return stream({response:"Consider a student program."});
+    }));
+    const output = await res.text();
+    assert.equal(output.includes("CSU San Marcos"),expected);
+    assert.equal(output.includes("SDSU GenAI"),expected);
+    if (!expected) assert.ok(policy);
+  }
+});
+
+test("San Marcos voice referral leads once and respects a refusal", async () => {
+  const guest={role:"user",content:"I’m 17, a junior in high school in San Marcos, California. I enjoy computers. My family has limited income. I want to learn artificial intelligence and get a paid internship. What program near me can help?"};
+  for (const [history,expected] of [
+    [[guest],true],
+    [[guest,{role:"assistant",content:"I’d start with SDSU GenAI. CSU San Marcos is a North County partner."},{role:"user",content:"What other programs are there?"}],false],
+    [[{...guest,content:guest.content+" Please skip SDSU."}],false]
+  ]) {
+    const result=await handleCustomLlmRoute(request(baseBody({messages:history})),env(async()=>stream({response:"Other options."})));
+    const output=await result.text();
+    assert.equal(output.includes("CSU San Marcos"),expected);
+    assert.doesNotMatch(output,/send_voice_recap/);
+  }
+});
+
+const regionalCases = [
+  ["I’m 19 and live in Chula Vista, California. I'm not currently attending school. I want my first real job.",
+    "Are there any organizations in South Bay that help me finish my education and learn job skills?",
+    "SBCS EXCEL", "excel-work-readiness-program", "juvenile justice system"],
+  ["I’m 22 and live in El Cajon, California. I’m not in school. I’m still learning English.",
+    "Is there a local organization in East County that helps me find work and improve my English?",
+    "Connect2Work","connect2work","refugee"],
+  ["I'm 21 and live in Oceanside, California. I'm not currently attending college. I want a welcoming LGBTQ+ career development program.",
+    "Are there any programs in North County or online that combine career coaching and work experience?",
+    "Pride Works SD","pride-works-sd","LGBTQ+"]
+];
+for (const [intro, question, partner, slug, privateDetail] of regionalCases) {
+  test("regional referral, boundaries and private recap for " + partner, async () => {
+    const history = [{role:"user",content:intro},{role:"assistant",content:"What support would help?"},{role:"user",content:question}];
+    const reply = async messages => (await handleCustomLlmRoute(request(baseBody({messages})),env(async()=>stream({response:"Explore other options."})))).text();
+    assert.ok((await reply(history)).includes(partner));
+    for (const invalid of [intro.replace(/\d+/,"31"),intro.replace("California","Texas"),intro.replace(/not (?:currently attending college|in school|currently attending school)/,"back in school").replace("19","23")]) {
+      assert.ok(!(await reply([{role:"user",content:invalid},...history.slice(1)])).includes(partner),invalid);
+    }
+    const discussed = [...history,{role:"assistant",content:"Try "+partner+". Would you like a recap?"}];
+    assert.ok(!(await reply([...discussed,{role:"user",content:"What other programs are there?"}])).includes(partner));
+    for (const include of (partner === "Pride Works SD" ? [true,false,null] : [true,false])) {
+      const messages = [...discussed,{role:"user",content:include === null ? "Please email me a recap." : include ? "Please email me the recap and include the program name." : "Email the plan but do not include the program name."}];
+      const name = "prepare_guest_recap";
+      const args = {email_consent:true,career_goal:"Find work",strength:"Communication",guidance:"Practice interviewing.\n"+privateDetail+"\n"+(include?"":partner),next_step:"Call the team."};
+      const tools = [{type:"function",function:{name,parameters:{type:"object"}}}];
+      const response = await handleCustomLlmRoute(request(baseBody({messages,tools})),env(async()=>stream({
+        tool_calls:[{id:"prepare",type:"function",function:{name,arguments:JSON.stringify(args)}}]
+      })));
+      const call=(await ssePayloads(response)).flatMap(p=>p.choices[0].delta.tool_calls || [])[0];
+      let stored;
+      const result = await handleElevenLabsToolRoute(new Request("https://staging.example/tools/prepare-guest-recap",{
+        method:"POST",headers:{authorization:"Bearer "+SECRET,"content-type":"application/json"},body:call.function.arguments
+      }),{ELEVENLABS_TOOL_BEARER_TOKEN:SECRET,EMAIL:{send(){assert.fail()}},PIERCE_DATA:{
+        async put(key,value){stored=JSON.parse(value);return {etag:"test"};}
+      }});
+      assert.equal(result.status,200);
+      for (const text of [stored.body,stored.html]) {
+        assert.equal(text.includes("workforce.org/our-programs/"+slug),Boolean(include));
+        assert.ok(!text.includes(privateDetail));
+        assert.ok(text.includes("Practice interviewing"));
+      }
+    }
+  });
+}

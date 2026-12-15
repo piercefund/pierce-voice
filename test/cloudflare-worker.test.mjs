@@ -828,9 +828,13 @@ test("phone career sessions wait for explicit email consent before saving or end
     arguments: JSON.stringify({ camp_opt_in: false, email_consent: true })
   });
   const storedObject = await bucket.get("pierce-data/career-session-summaries.jsonl");
-  const storedSummary = JSON.parse((await storedObject.text()).trim());
+  const storedRecords = (await storedObject.text()).trim().split(/\r?\n/).map((line) => JSON.parse(line));
+  const storedSummary = storedRecords.find((record) => record.booking_request_id === booking.request_id);
+  const deliveryRecord = storedRecords.find((record) => record.record_type === "email_delivery");
   assert.equal(storedSummary.booking_request_id, booking.request_id);
   assert.equal(storedSummary.email_consent, true);
+  assert.equal(deliveryRecord?.consent_confirmed, true);
+  assert.equal(deliveryRecord?.status, "pending_delivery");
   assert.equal(await storage.get("pending_career_summary"), undefined);
   assert.equal(call.state.awaitingFinalResponse, true);
 });

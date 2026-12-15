@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { handleElevenLabsToolRoute } from "../src/cloudflare-elevenlabs-tools.mjs";
-import { createGuestTakeaway } from "../src/cloudflare-guest-takeaway.mjs";
+import { createGuestTakeaway, recordVoiceConfirmation } from "../src/cloudflare-guest-takeaway.mjs";
 
 const SECRET = "test-elevenlabs-tool-bearer-secret-at-least-32-characters";
 
@@ -112,7 +112,7 @@ test("reports recap email success if saving its sent status fails, without resen
     },
     async put(key, value, options = {}) {
       putCount += 1;
-      if (putCount === 3) throw new Error("simulated sent-status write failure");
+      if (putCount === 4) throw new Error("simulated sent-status write failure");
       const current = objects.get(key);
       if (options.onlyIf?.etagMatches && current?.etag !== options.onlyIf.etagMatches) return null;
       version += 1;
@@ -144,6 +144,7 @@ test("reports recap email success if saving its sent status fails, without resen
     email_consent: true,
     email_confirmed: true
   };
+  assert.equal(await recordVoiceConfirmation(env, payload), true);
   const response = await handleElevenLabsToolRoute(
     toolRequest("/tools/send-voice-recap", payload), env
   );
@@ -160,4 +161,37 @@ test("reports recap email success if saving its sent status fails, without resen
   );
   assert.equal(retry.status, 409);
   assert.equal(sendCount, 1);
+});
+
+test("voice send fails closed for expired proof, missing readback and concurrent record edits", async () => {
+  let stored;
+  const env = {
+    ELEVENLABS_TOOL_BEARER_TOKEN: SECRET,
+    PIERCE_DATA: {
+      async get() { return { etag: "v1", text: async () => JSON.stringify(stored) }; },
+      async put() { return null; }
+    },
+    EMAIL: { async send() { assert.fail("no provider call allowed"); } }
+  };
+  const payload = { delivery_id: crypto.randomUUID(), email: "fake@example.org", email_confirmed: true, email_consent: true };
+  stored = { delivery_id: payload.delivery_id, kind: "elevenlabs_web_recap", status: "active",
+    expires_at: new Date(Date.now() + 60_000).toISOString() };
+  const send = () => handleElevenLabsToolRoute(toolRequest("/tools/send-voice-recap", payload), env);
+  assert.equal(await recordVoiceConfirmation(env, payload), false);
+  assert.equal((await send()).status, 403);
+  stored.voice_confirmation = { expires_at: Date.now() - 1, recipient_hash: "expired" };
+  assert.equal((await send()).status, 403);
+});
+
+test("cybersecurity surfaces the local IT bridge with its workload and age limits", async () => {
+  for (const [age,location,expected] of [[32,"San Diego, CA",true],[22,"San Diego, CA",false],[32,"Denver, CO",false]]) {
+    const res = await handleElevenLabsToolRoute(toolRequest("/tools/lookup-resource-directory",
+      {query:"cybersecurity",location,age}),{ELEVENLABS_TOOL_BEARER_TOKEN:SECRET});
+    const match = (await res.json()).results.find(r=>r.key==="climb_hire_san_diego");
+    assert.equal(!!match,expected);
+    if (match) {
+      assert.equal(match.program.name,"IT Support training");
+      assert.match(match.program.note,/20 hours/);
+    }
+  }
 });

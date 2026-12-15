@@ -1,3 +1,4 @@
+import { handleWebSummary } from "./cloudflare-web-summary.mjs";
 import { isEmail, normalizeSpokenEmail } from "./cloudflare-booking.mjs";
 import { recapEmailConfigured, sendPierceRecapEmail } from "./cloudflare-email-service.mjs";
 
@@ -39,7 +40,7 @@ async function recipientHash(email) {
     .join("");
 }
 
-export async function createGuestTakeaway(env, { kind = "summary", subject, body, html } = {}) {
+export async function createGuestTakeaway(env, { kind = "summary", subject, body, html, summaryFields } = {}) {
   const cleanSubject = String(subject || "").replace(/[\r\n]+/g, " ").trim().slice(0, 180);
   const cleanBody = String(body || "").trim().slice(0, 48 * 1024);
   if (!env?.PIERCE_DATA || !recapEmailConfigured(env) || !cleanSubject || !cleanBody) {
@@ -57,6 +58,7 @@ export async function createGuestTakeaway(env, { kind = "summary", subject, body
     expires_at: new Date(createdAt.getTime() + DELIVERY_TTL_MS).toISOString(),
     subject: cleanSubject,
     body: cleanBody,
+    ...(summaryFields ? { summary_fields: summaryFields } : {}),
     ...(html ? { html } : {})
   };
 
@@ -83,7 +85,27 @@ export async function createGuestTakeaway(env, { kind = "summary", subject, body
   }
 }
 
-export async function emailGuestTakeaway(body, env, { requiredKind } = {}) {
+// Only the authenticated model route can record the guest's readback reply.
+// Keep the proof on the same versioned delivery as the send lock.
+export async function recordVoiceConfirmation(env, { delivery_id: id, email }) {
+  if (!DELIVERY_ID_PATTERN.test(id) || !isEmail(email) || !env?.PIERCE_DATA) return false;
+  const key = deliveryKey(id);
+  const object = await env.PIERCE_DATA.get(key);
+  if (!object?.etag) return false;
+  const delivery = JSON.parse(await object.text());
+  if (delivery.delivery_id !== id || delivery.kind !== "elevenlabs_web_recap" ||
+      delivery.status !== "active" || !(Date.parse(delivery.expires_at) > Date.now())) return false;
+  delivery.voice_confirmation = {
+    recipient_hash: await recipientHash(email),
+    expires_at: Date.now() + 120_000
+  };
+  return Boolean(await env.PIERCE_DATA.put(key, JSON.stringify(delivery), {
+    onlyIf: { etagMatches: object.etag },
+    httpMetadata: { contentType: "application/json; charset=utf-8" }
+  }));
+}
+
+export async function emailGuestTakeaway(body, env, { requiredKind, requireVoiceConfirmation } = {}) {
   if (String(body.company || "").trim()) {
     return json({ ok: false, reason: "invalid_request" }, 400);
   }
@@ -114,12 +136,23 @@ export async function emailGuestTakeaway(body, env, { requiredKind } = {}) {
     return json({ ok: false, reason: "takeaway_expired" }, 404);
   }
   if (delivery.status === "sent") {
+    if (requireVoiceConfirmation && delivery.recipient_hash !== await recipientHash(email)) {
+      return json({ ok: false, reason: "voice_confirmation_required" }, 403);
+    }
     return json({ ok: true, duplicate: true, email_status: "sent" });
   }
   if (delivery.status !== "active") {
     return json({ ok: false, reason: "email_delivery_in_progress" }, 409);
   }
 
+  if (requireVoiceConfirmation) {
+    const proof = delivery.voice_confirmation;
+    if (!object.etag || delivery.delivery_id !== deliveryId || !(Date.parse(delivery.expires_at) > Date.now()) ||
+        !(proof?.expires_at > Date.now()) || proof.recipient_hash !== await recipientHash(email)) {
+      return json({ ok: false, reason: "voice_confirmation_required" }, 403);
+    }
+  }
+  delete delivery.voice_confirmation;
   const processing = {
     ...delivery,
     status: "processing",
@@ -196,10 +229,12 @@ export async function emailGuestTakeaway(body, env, { requiredKind } = {}) {
 
 export async function handleGuestTakeawayRoute(request, env) {
   const pathname = new URL(request.url).pathname;
-  if (request.method !== "POST" || !["/guest-takeaway/email", "/startup-week/email"].includes(pathname)) {
+  const summary = /^\/web-summary\/(preview|save|delete)$/.exec(pathname);
+  if (request.method !== "POST" || (!summary && !["/guest-takeaway/email", "/startup-week/email"].includes(pathname))) {
     return null;
   }
   try {
+    if (summary) return await handleWebSummary(summary[1], await requestJson(request), env.PIERCE_DATA);
     return await emailGuestTakeaway(await requestJson(request), env);
   } catch (error) {
     if (error instanceof RangeError) return json({ ok: false, reason: "request_too_large" }, 413);

@@ -1,4 +1,9 @@
+import { startVoiceClock } from "./pierce-voice-clock.js";
+import { installSummaryControls } from "./pierce-summary.js";
+import { quietRouting, findRecapLink } from "./pierce-quiet-routing.js";
+
 const agentId = "agent_0601m7e1tm5nfejs58m7f26ffmhe";
+const quietConnection = quietRouting(location.origin, agentId);
 
 if (location.pathname === "/") {
   const original = document.querySelector("main.shell");
@@ -42,6 +47,7 @@ if (location.pathname === "/") {
   const newChat = form.querySelector("[data-new-chat]");
   const status = home.querySelector("[role=status]");
   const transcript = home.querySelector("[role=log]");
+  const updateSummary = installSummaryControls(home);
   let session;
   let busy = false;
   let recapDeliveryId;
@@ -51,6 +57,10 @@ if (location.pathname === "/") {
   let draftingRecap;
   let draftingRecapReady = false;
   let quietReplyTimer;
+  let lastQuietReply;
+  let openQuestion = "";
+  let resumeQuestion = "";
+  let guestEnded = false;
   const careerCheckIn = "Where are you in your career right now, and what’s one strength you’d bring to this next step? For example, “I’m working in retail and exploring a career change. I’m good at explaining things clearly.”";
   const openingPlaceholder = input.placeholder;
   const emailAddress = document.createElement("input");
@@ -60,6 +70,7 @@ if (location.pathname === "/") {
 
   function setRecapDelivery(id) {
     recapDeliveryId = id;
+    void updateSummary(id);
     input.value = "";
     input.placeholder = id ? "Enter your email address" : openingPlaceholder;
     input.setAttribute("aria-label", id ? "Email address for your Pierce recap" : "Message Pierce in Quiet Mode");
@@ -94,17 +105,16 @@ if (location.pathname === "/") {
 
   function showMessage(source, message, textOnly) {
     if (!message) return;
+    if (textOnly) openQuestion = source === "ai" && /[?？]\s*$/.test(message) ? message.slice(-700) : "";
     const line = document.createElement("p");
     line.textContent = `${source === "user" ? "You" : "Pierce"}: ${message}`;
-    const recapLink = source === "ai" && message.match(
-      /https:\/\/voice\.pierce\.fund\/recap-email\.html#([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\b/i
-    );
+    const recapLink = source === "ai" && findRecapLink(message, quietConnection.recapOrigin);
     if (recapLink) {
       if (!textOnly) return;
-      if (recapDeliveryId === recapLink[1]) return;
-      setRecapDelivery(recapLink[1]);
+      if (recapDeliveryId === recapLink.deliveryId) return;
+      setRecapDelivery(recapLink.deliveryId);
       send.disabled = busy;
-      const recapText = message.replace(recapLink[0], "").trim();
+      const recapText = message.replace(recapLink.url, "").trim();
       line.textContent = `Pierce: ${recapText ? `${recapText}\n\n` : ""}Type your email below, check the address, and select Email my recap to send it.`;
       line.style.whiteSpace = "pre-line";
     }
@@ -166,37 +176,62 @@ if (location.pathname === "/") {
   }
 
   async function start(textOnly) {
+    guestEnded = false;
     let openingMessage;
     let guestHasReplied = false;
     let closeAfterSpeech = false;
+    let stopClock;
+    let confirmingAddress = false;
     let conversation;
     status.textContent = "Connecting to Pierce…";
     const { Conversation } = await import("https://esm.sh/@elevenlabs/client@1.38.0");
+    const streamText = textOnly;
+    let streamedReply = "";
+    lastQuietReply = undefined;
+    const handleMessage = ({ source, message }) => {
+      if (source === "user") {
+        guestHasReplied = true;
+        if (textOnly) return;
+      }
+      if (source === "ai" && !guestHasReplied && message) {
+        const normalized = message.trim().replace(/\s+/g, " ");
+        if (textOnly && /^\s*(?:hi|hello)[,!]?\s+i(?:[’']m| am) pierce, an ai career.guidance assistant\b/i.test(normalized)) return;
+        if (normalized === openingMessage) return;
+        openingMessage = normalized;
+      }
+      if (streamText && source === "ai" && message) {
+        if (message.trim() === lastQuietReply) return;
+        lastQuietReply = message.trim();
+      }
+      if (!textOnly && source === "ai") {
+        confirmingAddress = /(?:@|\bat\b.*\bdot\b|email address|spell.*address)/i.test(message || "");
+      }
+      showMessage(source, message, textOnly);
+      if (textOnly && source === "ai" && message && quietReplyTimer) {
+        clearTimeout(quietReplyTimer);
+        quietReplyTimer = undefined;
+        pendingQuietGoal = undefined;
+        if (!recapDeliveryId) status.textContent = "Text session connected.";
+      }
+      if (!textOnly && source === "ai" && voiceGoodbye.test(message?.trim() || "")) {
+        closeAfterSpeech = true;
+      }
+    };
     conversation = await Conversation.startSession({
-      agentId,
+      ...(quietConnection.sessionOptions.signedUrl ? quietConnection.sessionOptions : { agentId }),
       textOnly,
-      onMessage: ({ source, message }) => {
-        if (source === "user") {
-          guestHasReplied = true;
-          if (textOnly) return;
-        }
-        if (source === "ai" && !guestHasReplied && message) {
-          const normalized = message.trim().replace(/\s+/g, " ");
-          if (textOnly && /^\s*(?:hi|hello)[,!]?\s+i(?:[’']m| am) pierce, an ai career.guidance assistant\b/i.test(normalized)) return;
-          if (normalized === openingMessage) return;
-          openingMessage = normalized;
-        }
-        showMessage(source, message, textOnly);
-        if (textOnly && source === "ai" && message && quietReplyTimer) {
-          clearTimeout(quietReplyTimer);
-          quietReplyTimer = undefined;
-          pendingQuietGoal = undefined;
-          if (!recapDeliveryId) status.textContent = "Text session connected.";
-        }
-        if (!textOnly && source === "ai" && voiceGoodbye.test(message?.trim() || "")) {
-          closeAfterSpeech = true;
-        }
-      },
+      onMessage: handleMessage,
+      ...(streamText ? {
+        onAgentChatResponsePart: ({ type, text = "" }) => {
+          if (type === "start") streamedReply = text;
+          if (type === "delta") streamedReply += text;
+          if (type === "stop") {
+            const message = streamedReply || text;
+            streamedReply = "";
+            if (message.trim()) handleMessage({ source: "ai", message });
+          }
+        },
+      } : {}),
       onModeChange: ({ mode }) => {
         if (!closeAfterSpeech || mode !== "listening" || !conversation || session !== conversation) return;
         closeAfterSpeech = false;
@@ -205,9 +240,20 @@ if (location.pathname === "/") {
         });
       },
       onDisconnect: () => {
+        stopClock?.();
+        if (session && session !== conversation) return;
         clearTimeout(quietReplyTimer);
         quietReplyTimer = undefined;
         session = undefined;
+        if (textOnly && openQuestion && !guestEnded && !recapDeliveryId) {
+          resumeQuestion = openQuestion;
+          quietSessionEnded = false;
+          newChat.hidden = false;
+          send.disabled = busy;
+          call.textContent = "Start Voice Mode";
+          status.textContent = "Connection ended. Send your answer to reconnect with the last question, or start fresh.";
+          return;
+        }
         call.textContent = "Start Voice Mode";
         if (textOnly) {
           quietSessionEnded = true;
@@ -223,6 +269,20 @@ if (location.pathname === "/") {
     session.sendContextualUpdate(textOnly
       ? "Pierce website session mode: Quiet Mode (text only). The website already asked for career stage and strength. Read the guest’s goal and check-in answer together, then respond to the goal. After the guest accepts an email recap, return the exact delivery URL."
       : "Pierce website session mode: Voice Mode (microphone and spoken responses). Use the phone recap flow: offer email aloud, ask for the address by voice, confirm it, and send directly. Do not offer or read a recap link.");
+    if (!textOnly) {
+      stopClock = startVoiceClock((seconds, notice) => {
+        if (session !== conversation) return;
+        status.textContent = notice;
+        if (seconds === 900 && !confirmingAddress && !closeAfterSpeech) {
+          conversation.sendContextualUpdate("Pierce website time notice. On the next natural reply only, say we have about five minutes left if not already announced. Skip during email confirmation, goodbye or a later wrap-up notice. This is not consent.");
+        }
+        if ([960, 1140].includes(seconds) && !confirmingAddress && !closeAfterSpeech) {
+          conversation.sendContextualUpdate(seconds === 1140
+            ? "Pierce website closing window. Finish by 19:30. Close briefly after any pending confirmation. Never treat time as consent."
+            : "Pierce website voice wrap-up window. Four minutes remain. On the next reply, briefly recap the goal and next step. Honor any refusal and finish any pending confirmation. This is not guest consent.");
+        }
+      });
+    }
     call.textContent = "End session";
     status.textContent = textOnly ? "Text session connected." : "Voice session connected.";
   }
@@ -240,6 +300,8 @@ if (location.pathname === "/") {
   }
 
   call.addEventListener("click", () => run(() => {
+    openQuestion = resumeQuestion = "";
+    guestEnded = true;
     if (session) return session.endSession();
     draftingRecap = undefined;
     draftingRecapReady = false;
@@ -248,9 +310,12 @@ if (location.pathname === "/") {
     if (recapDeliveryId) setRecapDelivery(undefined);
     quietSessionEnded = false;
     newChat.hidden = true;
+    void updateSummary(null);
     return start(false);
   }));
   newChat.addEventListener("click", () => {
+    openQuestion = resumeQuestion = "";
+    void updateSummary(null);
     quietSessionEnded = false;
     pendingQuietGoal = undefined;
     draftingRecap = undefined;
@@ -284,7 +349,7 @@ if (location.pathname === "/") {
         await advanceDraftingRecap(message);
         return;
       }
-      if (!session && !pendingQuietGoal) {
+      if (!session && !pendingQuietGoal && !resumeQuestion) {
         if (/\barchitectural drafting\b/i.test(message) && /\bsan diego\b/i.test(message) &&
             !/\b(?:online.only|fully online|in.person only|hybrid only)\b/i.test(message)) {
           draftingRecap = { goal: message };
@@ -300,7 +365,7 @@ if (location.pathname === "/") {
       }
       if (!session) await start(true);
       if (!session) return;
-      const outgoing = pendingQuietGoal ? `${pendingQuietGoal}\n\nMy career stage and strength (or skip): ${message}` : message;
+      const outgoing = resumeQuestion ? `Continuing after a disconnect. Previous question: ${resumeQuestion}\nMy reply: ${message}` : pendingQuietGoal ? `${pendingQuietGoal}\n\nMy career stage and strength (or skip): ${message}` : message;
       if (quietMode) {
         status.textContent = "Waiting for Pierce…";
         quietReplyTimer = setTimeout(() => {
@@ -310,7 +375,10 @@ if (location.pathname === "/") {
         }, 25000);
       }
       try {
+        lastQuietReply = undefined;
         session.sendUserMessage(outgoing);
+        resumeQuestion = "";
+        newChat.hidden = true;
       } catch (error) {
         clearTimeout(quietReplyTimer);
         quietReplyTimer = undefined;

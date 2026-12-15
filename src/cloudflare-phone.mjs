@@ -597,6 +597,10 @@ export class PiercePhoneCall {
     this.ctx = ctx;
     this.env = env;
     this.socket = null;
+    this.resetCallState();
+  }
+
+  resetCallState() {
     this.state = {
       callId: "",
       journey: "",
@@ -729,10 +733,12 @@ export class PiercePhoneCall {
     this.socket = socket;
     this.state.callId = callId;
     socket.addEventListener("message", (event) => {
+      if (this.socket !== socket) return;
       const task = this.handleSocketMessage(event.data);
       if (this.ctx.waitUntil) this.ctx.waitUntil(task);
     });
     socket.addEventListener("close", (event) => {
+      if (this.socket !== socket) return;
       console.info(JSON.stringify({
         event: "phone_socket_closed",
         call_id: this.state.callId,
@@ -746,6 +752,7 @@ export class PiercePhoneCall {
       if (this.ctx.waitUntil) this.ctx.waitUntil(task);
     });
     socket.addEventListener("error", (event) => {
+      if (this.socket !== socket) return;
       console.error(JSON.stringify({
         event: "phone_socket_error",
         call_id: this.state.callId,
@@ -1331,9 +1338,11 @@ export class PiercePhoneCall {
     const now = Date.now();
     const expiresAt = Number(await this.ctx.storage.get("expires_at"));
     if (Number.isFinite(expiresAt) && expiresAt <= now) {
-      await this.ctx.storage.deleteAll();
+      const socket = this.socket;
       this.socket = null;
-      this.state = { ...this.state, callId: "", journey: "", hangupStarted: false };
+      this.resetCallState();
+      try { socket?.close(1000, "Session expired"); } catch { /* Already closed. */ }
+      await this.ctx.storage.deleteAll();
       return;
     }
 

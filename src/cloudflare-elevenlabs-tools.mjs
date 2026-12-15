@@ -108,6 +108,12 @@ function matchLocalProgram(resource, query, location) {
     return null;
   }
   const phrase = ` ${normalizedPhrase(query)} `;
+  if (resource === PIERCE_APPROVED_RESOURCES.climb_hire_san_diego) {
+    if (/\bapprenticeship\b/.test(phrase) && /\b(?:it|technology|tech|climb hire)\b/.test(phrase)) {
+      return resource.programs.find(p => p.name === "IT Apprenticeship");
+    }
+    if (phrase.includes(" job search accelerator ")) return resource.programs.find(p => p.name === "Job Search Accelerator");
+  }
   return resource.programs.find(({ keywords }) =>
     keywords.some((word) => phrase.includes(` ${word} `))
   );
@@ -135,24 +141,40 @@ async function lookupOnet(body, env, fetchImpl) {
 
 function lookupResources(body) {
   const query = boundedText(body.query, 200, true);
-  const searchQuery = query.replace(/\bg[.\s-]+i[.\s-]+s\b/gi, "GIS");
+  const searchQuery = query.replace(/\bnetwork\+/gi, "network plus").replace(/\bg[.\s-]+i[.\s-]+s\b/gi, "GIS");
   const location = boundedText(body.location, 100);
   const limit = boundedLimit(body.limit);
   const queryWords = words(searchQuery);
+  const affiliations = Array.isArray(body.affiliations) ? body.affiliations : [];
+  const sdsuContext = /\b(?:sdsu|san diego state)\b/i.test(searchQuery) ||
+    affiliations.some(value => /^sdsu (?:student|alumni)$/i.test(String(value).trim()));
+  const youthProgram = PIERCE_APPROVED_RESOURCES.sdsu_genai;
+  const studentIntent = (body.in_school === true || /\b(?:high school|in school|community college|college student|11th grade|eleventh grade)\b/.test(normalizedPhrase(searchQuery))) &&
+    /\b(?:ai|artificial intelligence|tech|technology|computers?|work experience|internships?|career exploration|job training|mentoring)\b/.test(normalizedPhrase(searchQuery));
+  const youthMatch = matchLocalProgram(youthProgram, studentIntent ? "genai" : searchQuery, location) &&
+    (studentIntent || /\b(?:gen ?ai|youth|career|careers|paid work|internships?|jobs?|work readiness|employment|ai literacy|micro internships?)\b/.test(normalizedPhrase(searchQuery)));
+  const outOfSchool = body.in_school === false ||
+    /\b(?:out of school|not (?:currently )?(?:in school|attending school|enrolled)|no longer in school|dropped out|high school graduate)\b/.test(normalizedPhrase(searchQuery));
+  const inSchool = !outOfSchool && (body.in_school === true ||
+    /\b(?:in school|attending school|currently enrolled|high school student|college student|university student)\b/.test(normalizedPhrase(searchQuery)));
   const ranked = Object.entries(PIERCE_APPROVED_RESOURCES).flatMap(([key, resource]) => {
     if (key === "startup_san_diego") {
       return isCaliforniaStartupRequest(searchQuery, location)
         ? [{ resource: { ...publicResource(key), fit: "local" }, score: 110 }]
         : [];
     }
+    if (key === "sbcs_excel" && ((inSchool && body.age > 21) || (outOfSchool && body.age && body.age < 16))) return [];
+    if ((key === "irc_connect2work" || key === "climb_pride_works") && inSchool) return [];
+    if (key === "sdsu_genai" && (!youthMatch || outOfSchool)) return [];
+    if (key === "sdsu_careers" && (!sdsuContext || youthMatch || /\bgen ?ai\b/i.test(searchQuery))) return [];
     if (resource.serviceArea) {
-      const program = matchLocalProgram(resource, searchQuery, location);
+      const program = key === "sdsu_genai" ? youthProgram.programs[0] : matchLocalProgram(resource, searchQuery, location);
       if (!program) return [];
       const { name, url, note } = program;
       const specific = program.keywords.some((keyword) =>
         keyword.includes(" ") && ` ${normalizedPhrase(searchQuery)} `.includes(` ${keyword} `)
       );
-      return [{ resource: { ...publicResource(key), program: { name, url, note }, fit: resource.statewideCalifornia ? "online" : "local" }, score: specific ? 110 : 100 }];
+      return [{ resource: { ...publicResource(key), program: { name, url, note }, fit: resource.statewideCalifornia ? "online" : "local" }, score: ["sbcs_excel", "irc_connect2work", "climb_pride_works", "sdsu_genai"].includes(key) ? 120 : specific ? 110 : 100 }];
     }
     const searchable = [resource.name, resource.description, ...resource.categories].join(" ");
     const fit = resource.locations.length === 1 && resource.locations.includes("online") ? "online" : "national";
@@ -161,9 +183,10 @@ function lookupResources(body) {
   // Task 11 gate: verify every ranked recommendation for location, dates,
   // eligibility, and approved URLs before it reaches the model or caller.
   // Anything that fails a check is dropped here, never returned.
-  const guest = { location };
+  const guest = { location, age: body.age, affiliations };
   const selected = [];
-  for (const { resource } of ranked.slice(0, limit)) {
+  for (const { resource } of ranked) {
+    if (selected.length >= limit) break;
     const recommendation = recommendationFromResource(resource.key, resource.program?.name);
     if (recommendation && verifyRecommendation(recommendation, guest).ok) {
       selected.push(resource);
@@ -226,17 +249,21 @@ export async function handleElevenLabsToolRoute(request, env, fetchImpl = fetch)
       if (body.email_confirmed !== true || body.email_consent !== true) {
         return response({ ok: false, error: "Email consent and address confirmation are required." }, 400);
       }
+      if (env.PIERCE_ENV === "staging" && body.email?.trim().toLowerCase() !== TEST_RECAP_RECIPIENT) {
+        return response({ ok: false, error: "Staging test inbox required." }, 403);
+      }
       return await emailGuestTakeaway({
         delivery_id: body.delivery_id,
         guest_email: body.email,
         email_consent: true
-      }, env, { requiredKind: WEB_RECAP_KIND });
+      }, env, { requiredKind: WEB_RECAP_KIND, requireVoiceConfirmation: true });
     }
     if (pathname === GUEST_RECAP_ROUTE) {
       if (body.email_consent !== true) {
         return response({ ok: false, error: "Email consent is required." }, 400);
       }
-      const [guidance, ...draftParts] = String(body.guidance || "").split(/(?:^|\n)\s*Email draft:[ \t]*/i);
+      const [withPlan, ...draftParts] = String(body.guidance || "").split(/(?:^|\n)\s*Email draft:[ \t]*/i);
+      const [guidance, plan] = withPlan.split(/\n[ \t]*Seven-day plan:[ \t]*/i, 2);
       const eventLine = /^[ \t]*Recommended event:[ \t]*([a-z0-9-]+)[ \t]*\r?$/im.exec(guidance);
       const recapGuidance = eventLine ? guidance.replace(eventLine[0], "").trimStart() : guidance.trimStart();
       const resourceHeader = /^(?:[ \t]*Recommended resource:[ \t]*[^\r\n]+(?:\r?\n|$))+/i.exec(recapGuidance)?.[0] || "";
@@ -249,8 +276,13 @@ export async function handleElevenLabsToolRoute(request, env, fetchImpl = fetch)
         ["Strength", recapText(body.strength, 240)],
         ["Guidance", recapText(recapGuidance.slice(resourceHeader.length), 450)],
         ["Next step", recapText(body.next_step, 280)],
-        ["Email draft", draft]
+        ["Email draft", draft],
+        ["Seven-day plan", recapText(plan, 700)]
       ];
+      if (!fields[5][1] && /\b(?:this week|next week|(?:seven|7)[ -]days?)\b/i.test(fields[3][1]) &&
+          (fields[3][1].match(/\b(?:one|an?|\d+) hours?\b/gi) || []).length >= 2) {
+        fields[3][0] = "Seven-day plan";
+      }
       const goal = normalizedPhrase(fields[0][1]);
       const recommendationText = normalizedPhrase([...recommendedResources, fields[2][1], fields[3][1]].join(" "));
       if (/\bsan diego\b/.test(goal) && /\barchitectural drafting\b/.test(goal) &&
@@ -264,15 +296,23 @@ export async function handleElevenLabsToolRoute(request, env, fetchImpl = fetch)
       if (!recommendedResources.length && !fields.some(([, value]) => value)) {
         return response({ ok: false, error: "Include at least one concrete detail from the session and retry once." }, 400);
       }
+      const formatted = formatCareerRecap(fields.filter(([, value]) => value), {
+        recommendedResources, recommendedEventId: eventLine?.[1].toLowerCase()
+      });
       const recap = await createGuestTakeaway(env, {
         kind: WEB_RECAP_KIND,
         subject: "Your Pierce career session recap",
-        ...formatCareerRecap(fields.filter(([, value]) => value), { recommendedResources, recommendedEventId: eventLine?.[1].toLowerCase() })
+        body: formatted.body,
+        html: formatted.html,
+        summaryFields: {
+          goal: fields[0][1], strengths: fields[1][1], next_step: fields[3][1],
+          recommended_resource: formatted.recommendedResource
+        }
       });
       if (!recap.email_available) return response({ ok: false, error: "Recap delivery is unavailable." }, 503);
       const link = new URL("/recap-email.html", request.url);
       link.hash = recap.delivery_id;
-      const preview = fields.filter(([label, value]) => value && ["Career goal", "Guidance", "Next step"].includes(label))
+      const preview = fields.filter(([label, value]) => value && ["Career goal", "Guidance", "Next step", "Seven-day plan"].includes(label))
         .map(([label, value]) => `${label}: ${value}`).join("\n");
       return response({ ok: true, delivery_id: recap.delivery_id, delivery_url: link.href, recap_preview: preview });
     }
