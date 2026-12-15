@@ -1,5 +1,17 @@
 export const SAN_DIEGO = ["san diego", "san diego county", "chula vista", "national city", "el cajon", "la mesa", "escondido", "oceanside", "carlsbad", "logan heights"];
 
+const southBay = ["south bay", "south san diego", "san ysidro", "chula vista", "national city", "imperial beach", "bonita", "otay mesa"];
+const eastCounty = ["east county", "city heights", "el cajon", "la mesa", "santee", "lemon grove", "spring valley", "lakeside", "alpine"];
+const county = [...new Set([...SAN_DIEGO, ...southBay, ...eastCounty, "north county", "san marcos", "vista", "encinitas", "poway", "solana beach", "del mar", "coronado", "rancho santa fe", "fallbrook", "ramona"])];
+function youthProgram(name, program, slug, serviceArea, minAge, description, eligibility, keywords) {
+  const url = "https://workforce.org/our-programs/" + slug;
+  return Object.freeze({
+    name, url, description, eligibility, eligibilityRules: {minAge, maxAge: 24},
+    categories: ["youth", "career development"], serviceArea, locations: ["san diego county", "california"],
+    programs: [{name: program, url, keywords, note: eligibility + " Review the program page and ask about current openings before applying."}]
+  });
+}
+
 export const PIERCE_APPROVED_RESOURCES = Object.freeze({
   san_diego_workforce_partnership: Object.freeze({
     name: "San Diego Workforce Partnership",
@@ -99,6 +111,18 @@ export const PIERCE_APPROVED_RESOURCES = Object.freeze({
     categories: ["occupation research", "tasks", "skills", "requirements"],
     locations: ["online", "united states"]
   }),
+  sbcs_excel: youthProgram("SBCS EXCEL", "EXCEL Work Readiness", "excel-work-readiness-program",
+    southBay, 14, "South Bay coaching, training and help preparing for work.",
+    "South Region residents with a qualifying barrier. In school, ages 14–21 and low income. Out of school, ages 16–24 with separate criteria.",
+    ["excel work readiness", "sbcs excel", "first job", "work readiness", "youth employment", "career coaching"]),
+  irc_connect2work: youthProgram("IRC Connect2Work", "Connect2Work", "connect2work",
+    eastCounty, 16, "English practice, digital skills and job preparation with the International Rescue Committee.",
+    "For out-of-school youth ages 16–24 in East County or City Heights who are immigrants, refugees or English learners.",
+    ["connect2work", "connect to work", "english learner", "english language learner", "english for work", "newcomer", "immigrant", "refugee"]),
+  climb_pride_works: youthProgram("Climb Hire Pride Works SD", "Pride Works SD", "pride-works-sd",
+    county, 16, "Climb Hire offers virtual career preparation and work experience opportunities.",
+    "For low-income LGBTQ+ youth ages 16–24 who are out of school. Confirm service coverage with the program.",
+    ["pride works", "prideworks", "lgbtq youth employment", "lgbtq career support"]),
   sbcs: Object.freeze({
     name: "SBCS",
     url: "https://sbcssandiego.org/",
@@ -117,6 +141,23 @@ export const PIERCE_APPROVED_RESOURCES = Object.freeze({
     ],
     serviceArea: SAN_DIEGO,
     locations: ["san diego", "california"]
+  }),
+  sdsu_genai: Object.freeze({
+    name: "SDSU GenAI",
+    url: "https://workforce.org/our-programs/genai/",
+    email: "csprograms@sdsu.edu",
+    description: "SDSU Career Services supports high school, community college and university students with AI literacy, career coaching, résumés, interviews and employer connections. Ask about mentoring, micro-internships and paid work experience.",
+    eligibility: "San Diego County residents ages 14–21 attending secondary or postsecondary school, with low income and at least one qualifying barrier. SDSU enrollment is not required. Confirm eligibility with the program.",
+    eligibilityRules: { minAge: 14, maxAge: 21 },
+    categories: ["youth", "career exploration", "paid work experience"],
+    serviceArea: county,
+    locations: ["san diego county", "california"],
+    programs: [{
+      name: "GenAI",
+      url: "https://workforce.org/our-programs/genai/",
+      note: "For low-income San Diego County students ages 14–21 with a qualifying barrier. No SDSU affiliation needed. CSU San Marcos is a North County partner. Ask about local or remote availability. Select Apply now, complete the questionnaire and ask about individual, group or remote coaching.",
+      keywords: ["genai", "gen ai", "student ai literacy", "student micro internships", "in school student", "in school youth", "high school student", "high school students", "community college student", "youth career exploration", "youth paid work experience", "student work readiness", "sdsu youth"]
+    }]
   }),
   sdsu_careers: Object.freeze({
     name: "SDSU Careers",
@@ -204,7 +245,6 @@ export const PIERCE_APPROVED_RESOURCES = Object.freeze({
     name: "Climb Hire San Diego",
     aliases: ["Climb Hire"],
     email: "admissions@climbhire.co",
-    contactUrl: "https://climbhire.co/job-search-accelerator-ca/",
     url: "https://climbhire.co/job-training-programs-san-diego/",
     description: "Technology and digital career training pathways in San Diego.",
     eligibility: "Eligibility, age requirements, and availability vary by program.",
@@ -212,9 +252,29 @@ export const PIERCE_APPROVED_RESOURCES = Object.freeze({
     programs: [
       { name: "IT Apprenticeship",
         url: "https://info.climbhire.co/it-apprenticeship",
-        note: "IT training and a paid apprenticeship pathway. The published cohort lists ages 18–24 in San Diego or Los Angeles County. Ask admissions about upcoming cohorts.",
+        note: "The fall 2026 pathway paired 12 weeks of live online evening training with a 12-month paid employer apprenticeship. Ages 18–24 in San Diego or Los Angeles County, diploma or GED and U.S. work authorization required. Ask admissions about income, additional criteria, pay and the next cohort.",
         eligibilityRules: { minAge: 18, maxAge: 24 },
-        keywords: ["apprenticeship", "paid apprenticeship", "it apprenticeship"] },
+        keywords: ["it apprenticeship", "paid it apprenticeship", "technology apprenticeship", "tech apprenticeship"] },
+      { name: "Network Support & Cybersecurity",
+        url: "https://climbhire.co/",
+        note: "The fall 2026 overview describes a Network+ pathway after IT Support, covering network administration, infrastructure and security. Ask admissions about prerequisites and availability.",
+        keywords: ["network support", "network plus", "network administration", "network infrastructure", "after it support"] },
+      { name: "AI Fluency",
+        url: "https://climbhire.co/",
+        note: "The fall 2026 outline described two months of evening classes, Google AI Essentials, responsible AI and a simulated workplace project. Ask admissions about the next schedule.",
+        keywords: ["ai fluency", "google ai essentials", "responsible ai", "workplace ai project"] },
+      { name: "Paid Search Marketing",
+        url: "https://climbhire.co/learning-tracks/paid-search-marketing/",
+        note: "The fall 2026 overview described four months of training in digital advertising with Google Ads and Meta credentials. Ask about current San Diego enrollment and hours.",
+        keywords: ["paid search marketing", "paid search", "digital marketing", "google ads", "meta ads"] },
+      { name: "Clinical Medical Assistant",
+        url: "https://climbhire.co/",
+        note: "The fall 2026 presentation described a CCMA pilot in Alameda County. San Diego availability is unconfirmed. Ask admissions about regional expansion before planning around it.",
+        keywords: ["climb hire clinical medical assistant", "climb hire ccma", "climb hire medical assistant"] },
+      { name: "Mapping Your Power",
+        url: "https://climbhire.co/",
+        note: "Climb Hire described a one-hour networking webinar open to nonparticipants. Ask admissions about future dates. Try listing three people you already know and one introduction you could request.",
+        keywords: ["mapping your power", "networking webinar", "map my network"] },
       { name: "IT Support training",
         url: "https://climbhire.co/job-training-programs-san-diego/",
         note: "IT Support is a possible first step toward cybersecurity. It takes about 20 hours a week for six months. Consider it for later if your schedule is tighter. Ask about income eligibility, ages 24–40, San Diego residency and the next cohort.",
@@ -222,10 +282,10 @@ export const PIERCE_APPROVED_RESOURCES = Object.freeze({
         keywords: ["cybersecurity", "cyber security", "information security", "it", "it support", "information technology", "help desk", "comptia", "tech training", "technology", "digital careers"] },
       { name: "Job Search Accelerator",
         url: "https://climbhire.co/job-search-accelerator-ca/",
-        note: "Explore job search guidance for resumes, interviews, LinkedIn, and networking. Ask admissions about current no-cost options, eligibility, and intake.",
+        note: "Four weeks of online evening support for résumés, interviews, LinkedIn, networking and job applications. Ask admissions about current no-cost options, eligibility, and intake.",
         keywords: ["free guidance", "free career guidance", "free career help", "free job search help", "job search accelerator", "resume", "interview prep", "linkedin", "networking"] }
     ],
-    serviceArea: SAN_DIEGO,
+    serviceArea: county,
     locations: ["san diego", "california"]
   })
 });

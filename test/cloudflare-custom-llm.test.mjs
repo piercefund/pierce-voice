@@ -667,3 +667,80 @@ test("spelling just before preparation gets one readback and only a verified sen
     assert.equal(answer.includes("Your recap was emailed. Thanks for talking with me. Take care."),ok);
   }
 });
+
+test("San Marcos student context reaches the model across turns without naming a partner", async () => {
+  for (const [intro,expected] of [["I'm 17 and a junior in high school. I live in San Marcos, California.",true],
+    ["I'm 17 in high school in San Marcos, TX.",false],["I'm 22 in community college in San Marcos, CA.",false],
+    ["I'm 17 and dropped out of high school in San Marcos, CA.",false]]) {
+    let policy;
+    const messages = [{role:"user",content:intro},{role:"assistant",content:"What interests you?"},{role:"user",content:"I want to learn AI and get a paid internship."}];
+    const res = await handleCustomLlmRoute(request(baseBody({messages})),env(async (_,input)=>{
+      policy=input.messages[0].content;
+      return stream({response:"Consider a student program."});
+    }));
+    const output = await res.text();
+    assert.equal(output.includes("CSU San Marcos"),expected);
+    assert.equal(output.includes("SDSU GenAI"),expected);
+    if (!expected) assert.ok(policy);
+  }
+});
+
+test("San Marcos voice referral leads once and respects a refusal", async () => {
+  const guest={role:"user",content:"I’m 17, a junior in high school in San Marcos, California. I enjoy computers. My family has limited income. I want to learn artificial intelligence and get a paid internship. What program near me can help?"};
+  for (const [history,expected] of [
+    [[guest],true],
+    [[guest,{role:"assistant",content:"I’d start with SDSU GenAI. CSU San Marcos is a North County partner."},{role:"user",content:"What other programs are there?"}],false],
+    [[{...guest,content:guest.content+" Please skip SDSU."}],false]
+  ]) {
+    const result=await handleCustomLlmRoute(request(baseBody({messages:history})),env(async()=>stream({response:"Other options."})));
+    const output=await result.text();
+    assert.equal(output.includes("CSU San Marcos"),expected);
+    assert.doesNotMatch(output,/send_voice_recap/);
+  }
+});
+
+const regionalCases = [
+  ["I’m 19 and live in Chula Vista, California. I'm not currently attending school. I want my first real job.",
+    "Are there any organizations in South Bay that help me finish my education and learn job skills?",
+    "SBCS EXCEL", "excel-work-readiness-program", "juvenile justice system"],
+  ["I’m 22 and live in El Cajon, California. I’m not in school. I’m still learning English.",
+    "Is there a local organization in East County that helps me find work and improve my English?",
+    "Connect2Work","connect2work","refugee"],
+  ["I'm 21 and live in Oceanside, California. I'm not currently attending college. I want a welcoming LGBTQ+ career development program.",
+    "Are there any programs in North County or online that combine career coaching and work experience?",
+    "Pride Works SD","pride-works-sd","LGBTQ+"]
+];
+for (const [intro, question, partner, slug, privateDetail] of regionalCases) {
+  test("regional referral, boundaries and private recap for " + partner, async () => {
+    const history = [{role:"user",content:intro},{role:"assistant",content:"What support would help?"},{role:"user",content:question}];
+    const reply = async messages => (await handleCustomLlmRoute(request(baseBody({messages})),env(async()=>stream({response:"Explore other options."})))).text();
+    assert.ok((await reply(history)).includes(partner));
+    for (const invalid of [intro.replace(/\d+/,"31"),intro.replace("California","Texas"),intro.replace(/not (?:currently attending college|in school|currently attending school)/,"back in school").replace("19","23")]) {
+      assert.ok(!(await reply([{role:"user",content:invalid},...history.slice(1)])).includes(partner),invalid);
+    }
+    const discussed = [...history,{role:"assistant",content:"Try "+partner+". Would you like a recap?"}];
+    assert.ok(!(await reply([...discussed,{role:"user",content:"What other programs are there?"}])).includes(partner));
+    for (const include of (partner === "Pride Works SD" ? [true,false,null] : [true,false])) {
+      const messages = [...discussed,{role:"user",content:include === null ? "Please email me a recap." : include ? "Please email me the recap and include the program name." : "Email the plan but do not include the program name."}];
+      const name = "prepare_guest_recap";
+      const args = {email_consent:true,career_goal:"Find work",strength:"Communication",guidance:"Practice interviewing.\n"+privateDetail+"\n"+(include?"":partner),next_step:"Call the team."};
+      const tools = [{type:"function",function:{name,parameters:{type:"object"}}}];
+      const response = await handleCustomLlmRoute(request(baseBody({messages,tools})),env(async()=>stream({
+        tool_calls:[{id:"prepare",type:"function",function:{name,arguments:JSON.stringify(args)}}]
+      })));
+      const call=(await ssePayloads(response)).flatMap(p=>p.choices[0].delta.tool_calls || [])[0];
+      let stored;
+      const result = await handleElevenLabsToolRoute(new Request("https://staging.example/tools/prepare-guest-recap",{
+        method:"POST",headers:{authorization:"Bearer "+SECRET,"content-type":"application/json"},body:call.function.arguments
+      }),{ELEVENLABS_TOOL_BEARER_TOKEN:SECRET,EMAIL:{send(){assert.fail()}},PIERCE_DATA:{
+        async put(key,value){stored=JSON.parse(value);return {etag:"test"};}
+      }});
+      assert.equal(result.status,200);
+      for (const text of [stored.body,stored.html]) {
+        assert.equal(text.includes("workforce.org/our-programs/"+slug),Boolean(include));
+        assert.ok(!text.includes(privateDetail));
+        assert.ok(text.includes("Practice interviewing"));
+      }
+    }
+  });
+}

@@ -108,6 +108,12 @@ function matchLocalProgram(resource, query, location) {
     return null;
   }
   const phrase = ` ${normalizedPhrase(query)} `;
+  if (resource === PIERCE_APPROVED_RESOURCES.climb_hire_san_diego) {
+    if (/\bapprenticeship\b/.test(phrase) && /\b(?:it|technology|tech|climb hire)\b/.test(phrase)) {
+      return resource.programs.find(p => p.name === "IT Apprenticeship");
+    }
+    if (phrase.includes(" job search accelerator ")) return resource.programs.find(p => p.name === "Job Search Accelerator");
+  }
   return resource.programs.find(({ keywords }) =>
     keywords.some((word) => phrase.includes(` ${word} `))
   );
@@ -135,24 +141,40 @@ async function lookupOnet(body, env, fetchImpl) {
 
 function lookupResources(body) {
   const query = boundedText(body.query, 200, true);
-  const searchQuery = query.replace(/\bg[.\s-]+i[.\s-]+s\b/gi, "GIS");
+  const searchQuery = query.replace(/\bnetwork\+/gi, "network plus").replace(/\bg[.\s-]+i[.\s-]+s\b/gi, "GIS");
   const location = boundedText(body.location, 100);
   const limit = boundedLimit(body.limit);
   const queryWords = words(searchQuery);
+  const affiliations = Array.isArray(body.affiliations) ? body.affiliations : [];
+  const sdsuContext = /\b(?:sdsu|san diego state)\b/i.test(searchQuery) ||
+    affiliations.some(value => /^sdsu (?:student|alumni)$/i.test(String(value).trim()));
+  const youthProgram = PIERCE_APPROVED_RESOURCES.sdsu_genai;
+  const studentIntent = (body.in_school === true || /\b(?:high school|in school|community college|college student|11th grade|eleventh grade)\b/.test(normalizedPhrase(searchQuery))) &&
+    /\b(?:ai|artificial intelligence|tech|technology|computers?|work experience|internships?|career exploration|job training|mentoring)\b/.test(normalizedPhrase(searchQuery));
+  const youthMatch = matchLocalProgram(youthProgram, studentIntent ? "genai" : searchQuery, location) &&
+    (studentIntent || /\b(?:gen ?ai|youth|career|careers|paid work|internships?|jobs?|work readiness|employment|ai literacy|micro internships?)\b/.test(normalizedPhrase(searchQuery)));
+  const outOfSchool = body.in_school === false ||
+    /\b(?:out of school|not (?:currently )?(?:in school|attending school|enrolled)|no longer in school|dropped out|high school graduate)\b/.test(normalizedPhrase(searchQuery));
+  const inSchool = !outOfSchool && (body.in_school === true ||
+    /\b(?:in school|attending school|currently enrolled|high school student|college student|university student)\b/.test(normalizedPhrase(searchQuery)));
   const ranked = Object.entries(PIERCE_APPROVED_RESOURCES).flatMap(([key, resource]) => {
     if (key === "startup_san_diego") {
       return isCaliforniaStartupRequest(searchQuery, location)
         ? [{ resource: { ...publicResource(key), fit: "local" }, score: 110 }]
         : [];
     }
+    if (key === "sbcs_excel" && ((inSchool && body.age > 21) || (outOfSchool && body.age && body.age < 16))) return [];
+    if ((key === "irc_connect2work" || key === "climb_pride_works") && inSchool) return [];
+    if (key === "sdsu_genai" && (!youthMatch || outOfSchool)) return [];
+    if (key === "sdsu_careers" && (!sdsuContext || youthMatch || /\bgen ?ai\b/i.test(searchQuery))) return [];
     if (resource.serviceArea) {
-      const program = matchLocalProgram(resource, searchQuery, location);
+      const program = key === "sdsu_genai" ? youthProgram.programs[0] : matchLocalProgram(resource, searchQuery, location);
       if (!program) return [];
       const { name, url, note } = program;
       const specific = program.keywords.some((keyword) =>
         keyword.includes(" ") && ` ${normalizedPhrase(searchQuery)} `.includes(` ${keyword} `)
       );
-      return [{ resource: { ...publicResource(key), program: { name, url, note }, fit: resource.statewideCalifornia ? "online" : "local" }, score: specific ? 110 : 100 }];
+      return [{ resource: { ...publicResource(key), program: { name, url, note }, fit: resource.statewideCalifornia ? "online" : "local" }, score: ["sbcs_excel", "irc_connect2work", "climb_pride_works", "sdsu_genai"].includes(key) ? 120 : specific ? 110 : 100 }];
     }
     const searchable = [resource.name, resource.description, ...resource.categories].join(" ");
     const fit = resource.locations.length === 1 && resource.locations.includes("online") ? "online" : "national";
@@ -161,7 +183,7 @@ function lookupResources(body) {
   // Task 11 gate: verify every ranked recommendation for location, dates,
   // eligibility, and approved URLs before it reaches the model or caller.
   // Anything that fails a check is dropped here, never returned.
-  const guest = { location, age: body.age };
+  const guest = { location, age: body.age, affiliations };
   const selected = [];
   for (const { resource } of ranked) {
     if (selected.length >= limit) break;
