@@ -752,11 +752,13 @@ function safeRequest(body, origin, serverOwnedEnabled = false) {
     .replace(/^(?:well[, ]+)?i like that[.!]\s+/i,"")
     .replace(/^(?:uh|um|well)[, ]+/i,"")
     .replace(/^(?:c-\s*)?(?:can|could|would) you (?:please )?/i,"")
-    .replace(/^e(?:m(?:a(?:i)?)?)?-\s+(?=email me )/i,"");
+    .replace(/^e(?:m(?:a(?:i)?)?)?-\s+(?=email me )/i,"")
+    // Only before matching recap intent, never normalize addresses or confirmations.
+    .replace(/^(email|e-mail)\s+m(?:e)?\s*[-–—]\s*(?=me\s)/i,"$1 ");
   const prepareNow = voiceMode && !preparation && !recapSendAttempted && !guestExplicitlyAskedToEnd &&
     messages.at(-1)?.role === "user" && tools?.some(t => t.function.name === "prepare_guest_recap") &&
     !/\b(?:no|never|cancel|skip|don['’]t|do not|wait|hold off)\b/i.test(latestGuestMessage) &&
-    (/^(?:yes[,!. ]+)?(?:please |i(?: would|['’]d) like you to )?email me (?:the |a |my |that |this )?(?:career |session )?(?:recap|summary|plan|it)\b/i.test(emailRequest) ||
+    (/^(?:yes[,!. ]+)?(?:please |i(?: would|['’]d) like you to )?e-?mail me (?:the |a |my |that |this )?(?:career |session )?(?:recap|summary|plan|it)\b/i.test(emailRequest) ||
      /^(?:please )?send (?:me (?:the |a |my |that |this )?(?:recap|summary|plan)|(?:the |my |that |this )?(?:recap|summary|plan|it) to me) (?:by|via|over) e-?mail\b/i.test(emailRequest) ||
      (confirmed.test(latestGuestMessage.trim()) && isVoiceRecapOffer(readback?.content || "", serverOwnedVoice)));
   // An interruption can truncate the assistant transcript even after playback.
