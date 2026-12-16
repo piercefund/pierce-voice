@@ -1080,3 +1080,41 @@ test("Chrome 4C: Yes to 'Would you like an email recap of this session?' prepare
   assert.deepEqual(deltas.flatMap(d=>d.tool_calls??[]).map(c=>c.function.name),["prepare_guest_recap"]);
   assert.doesNotMatch(deltas.map(d=>d.content??"").join(""),/email address/);
 });
+
+test("Website Voice prepares on the first stuttered email request, not on refusal", async () => {
+  const mode = [
+    {role:"assistant",content:null,tool_calls:[{id:"mode",function:{name:"contextual_update",arguments:"{}"}}]},
+    {role:"tool",tool_call_id:"mode",content:"Pierce website session mode: Voice Mode (microphone and spoken responses)."}
+  ];
+  const history=[
+    {role:"user",content:"I’m exploring IT support from scratch. What’s one free first step?"},
+    {role:"assistant",content:"Start with an introductory hardware tutorial. Would you like me to email you a recap, or would you prefer to discuss it further?"}
+  ];
+  const tools=[{type:"function",function:{name:"prepare_guest_recap",parameters:{type:"object"}}}];
+  const stage={...env(async (_, input) => input.tool_choice?.function?.name==="prepare_guest_recap"
+    ? stream({tool_calls:[{id:"prepare",function:{name:"prepare_guest_recap",arguments:JSON.stringify({
+      email_consent:true,career_goal:"Explore IT support",strength:"Motivation to learn",
+      guidance:"Start with a free hardware tutorial",next_step:"Watch a tutorial"
+    })}}]})
+    : stream({response:"Let me know what you’d prefer."})),
+    PIERCE_SERVER_OWNED_VOICE_RECAP:"true",
+    EMAIL:{async send(){assert.fail("An initial recap request must never send email.");}}
+  };
+  const reply=async (content, context=mode)=>{
+    const chunks=await ssePayloads(await handleCustomLlmRoute(request(baseBody({
+      messages:[...context,...history,{role:"user",content}],tools
+    })),stage));
+    const deltas=chunks.map(x=>x.choices[0].delta);
+    return {names:deltas.flatMap(d=>d.tool_calls??[]).map(c=>c.function.name),text:deltas.map(d=>d.content??"").join("")};
+  };
+  for(const phrase of ["Uh, can you email m- me a recap?", "Can you email me- me a recap?",
+    "Can you e-mail m—me a recap?", "Can you email me a recap?"]) {
+    const result=await reply(phrase);
+    assert.deepEqual(result.names,["prepare_guest_recap"],phrase);
+    assert.doesNotMatch(result.text,/email address/i);
+  }
+  for(const phrase of ["No, don’t email m- me a recap.", "Can you email m- me a recap? Wait.", "Could you email my manager a recap?"]) {
+    assert.deepEqual((await reply(phrase)).names,[],phrase);
+  }
+  assert.deepEqual((await reply("Can you email m- me a recap?",[])).names,[],"Do not alter non-website sessions");
+});
