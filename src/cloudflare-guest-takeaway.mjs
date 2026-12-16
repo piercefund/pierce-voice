@@ -105,7 +105,22 @@ export async function recordVoiceConfirmation(env, { delivery_id: id, email }) {
   }));
 }
 
-export async function emailGuestTakeaway(body, env, { requiredKind, requireVoiceConfirmation } = {}) {
+// Claim the first spoken prompt on the same staging object as delivery.
+export async function claimVoiceRecapAddressPrompt(env, id) {
+  if (!DELIVERY_ID_PATTERN.test(id) || !env?.PIERCE_DATA) return false;
+  const key = deliveryKey(id);
+  const object = await env.PIERCE_DATA.get(key);
+  if (!object?.etag) return false;
+  const delivery = JSON.parse(await object.text());
+  if (delivery.delivery_id !== id || delivery.kind !== "elevenlabs_web_recap" ||
+      delivery.status !== "active" || delivery.voice_address_prompted ||
+      !(Date.parse(delivery.expires_at) > Date.now())) return false;
+  return Boolean(await env.PIERCE_DATA.put(key, JSON.stringify({...delivery, voice_address_prompted:true}), {
+    onlyIf:{etagMatches:object.etag}, httpMetadata:{contentType:"application/json; charset=utf-8"}
+  }));
+}
+
+export async function emailGuestTakeaway(body, env, { requiredKind, requireVoiceConfirmation, singleAttempt = false } = {}) {
   if (String(body.company || "").trim()) {
     return json({ ok: false, reason: "invalid_request" }, 400);
   }
@@ -142,7 +157,7 @@ export async function emailGuestTakeaway(body, env, { requiredKind, requireVoice
     return json({ ok: true, duplicate: true, email_status: "sent" });
   }
   if (delivery.status !== "active") {
-    return json({ ok: false, reason: "email_delivery_in_progress" }, 409);
+    return json({ ok: false, reason: delivery.status === "unconfirmed_send" ? "email_delivery_unconfirmed" : "email_delivery_in_progress" }, 409);
   }
 
   if (requireVoiceConfirmation) {
@@ -171,13 +186,15 @@ export async function emailGuestTakeaway(body, env, { requiredKind, requireVoice
       to: email,
       subject: processing.subject,
       body: processing.body,
-      html: processing.html
+      html: processing.html,
+      allowFallbackOnError: !singleAttempt
     });
     providerMessageId = String(sent.messageId || "");
     provider = String(sent.provider || "");
   } catch (error) {
     await env.PIERCE_DATA.put(key, JSON.stringify({
       ...delivery,
+      ...(singleAttempt ? {status:"unconfirmed_send"} : {}),
       last_error_at: new Date().toISOString()
     }), {
       onlyIf: { etagMatches: locked.etag },
@@ -185,11 +202,10 @@ export async function emailGuestTakeaway(body, env, { requiredKind, requireVoice
     });
     console.error(JSON.stringify({
       event: "guest_takeaway_email_send_failed",
-      delivery_id: deliveryId,
       kind: processing.kind,
-      error: error instanceof Error ? error.message : String(error)
+      ...(singleAttempt ? {} : { delivery_id: deliveryId, error: error instanceof Error ? error.message : String(error) })
     }));
-    return json({ ok: false, reason: "email_delivery_failed" }, 502);
+    return json({ ok: false, reason: singleAttempt ? "email_delivery_unconfirmed" : "email_delivery_failed" }, 502);
   }
 
   let saved = false;

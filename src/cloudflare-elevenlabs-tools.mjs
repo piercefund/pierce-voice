@@ -16,7 +16,7 @@ const TEST_RECAP_ROUTE = "/tools/send-test-recap";
 const GUEST_RECAP_ROUTE = "/tools/prepare-guest-recap";
 const VOICE_RECAP_ROUTE = "/tools/send-voice-recap";
 const WEB_RECAP_KIND = "elevenlabs_web_recap";
-const TEST_RECAP_RECIPIENT = "voice@pierce.fund";
+export const TEST_RECAP_RECIPIENT = "voice@pierce.fund";
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_RESULTS = 5;
 

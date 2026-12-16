@@ -24,7 +24,7 @@ export function recapEmailConfigured(env) {
   return emailSendingConfigured(env) || googleConfigured(env);
 }
 
-export async function sendPierceRecapEmail(env, { to, subject, body, html } = {}) {
+export async function sendPierceRecapEmail(env, { to, subject, body, html, allowFallbackOnError = true } = {}) {
   if (!emailSendingConfigured(env) && googleConfigured(env)) {
     const fallback = await sendGmail(env, { to, subject, body, html });
     return { messageId: String(fallback.id || ""), provider: "google_fallback" };
@@ -46,7 +46,7 @@ export async function sendPierceRecapEmail(env, { to, subject, body, html } = {}
     });
     return { messageId: result.messageId || "", provider: "cloudflare" };
   } catch (error) {
-    if (!googleConfigured(env)) throw error;
+    if (!allowFallbackOnError || !googleConfigured(env)) throw error;
     const fallback = await sendGmail(env, { to, subject, body, html });
     return { messageId: String(fallback.id || ""), provider: "google_fallback" };
   }

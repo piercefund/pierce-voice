@@ -598,6 +598,10 @@ test("long voice sessions distinguish a spelling correction, partial domain and 
     ["No, that’s incorrect. It’s voice at Pierce dot fund. That’s F-U-N-D.", /voice at pierce dot fund/],
     ["voice at pearce dot fond. That's F-U-N-D.", /spell the entire address/],
     ["No, it is voice at P-I-E-R-C-E dot F-U-N-D.", /voice at pierce dot fund/],
+    ["Yes, voice@pierce.fund.", /voice at pierce dot fund/],
+    ["Well, it's voice@pierce.fund.", /voice at pierce dot fund/],
+    ["V-O-I-C-E @ P-I-E-R-C-E.fund.", /voice at pierce dot fund/],
+    ["abc@a-b-c.fund", /abc at a-b-c dot fund/],
     ["voice@two-part.fund", /voice at two-part dot fund/],
     ["voice at pearce dot fund", /voice at pearce dot fund/],
     ["Actually, please don't send it.", /won’t send/]
@@ -645,7 +649,7 @@ test("a San Diego career change keeps both directory links and the weekly plan t
   }
 });
 
-test("spelling just before preparation gets one readback and only a verified send gets a goodbye", async () => {
+test("spelling just before preparation gets one readback and a verified send leaves space for a question", async () => {
   const tool = (name, result) => [
     {role:"assistant",content:null,tool_calls:[{id:name,function:{name,arguments:"{}"}}]},
     {role:"tool",tool_call_id:name,content:result}
@@ -664,7 +668,8 @@ test("spelling just before preparation gets one readback and only a verified sen
   for (const ok of [true,false]) {
     const answer = await respond([...history,{role:"assistant",content:"I heard voice at pierce dot fund. Is that correct?"},{role:"user",content:"Yes."},
       ...tool("send_voice_recap",JSON.stringify({ok,email_status:ok?"sent":"failed"}))]);
-    assert.equal(answer.includes("Your recap was emailed. Thanks for talking with me. Take care."),ok);
+    assert.equal(answer.includes("Your recap was emailed. Before we finish"),ok);
+    assert.doesNotMatch(answer,/Take care/);
   }
 });
 
@@ -720,6 +725,13 @@ for (const [intro, question, partner, slug, privateDetail] of regionalCases) {
     }
     const discussed = [...history,{role:"assistant",content:"Try "+partner+". Would you like a recap?"}];
     assert.ok(!(await reply([...discussed,{role:"user",content:"What other programs are there?"}])).includes(partner));
+    if (["SBCS EXCEL","Connect2Work"].includes(partner)) {
+      const ask = {role:"user",content:"Can you give me a specific seven-day action plan? I don’t have money for training. Please include it in my recap."};
+      const result = await handleCustomLlmRoute(request(baseBody({messages:[...discussed,ask]})),env(async()=>assert.fail()));
+      const plan = (await ssePayloads(result)).map(t=>t.choices[0].delta.content).join("");
+      assert.match(plan,/Days 1–2.*Days 3–4.*Days 5–7/);
+      discussed.push(ask,{role:"assistant",content:plan});
+    }
     for (const include of (partner === "Pride Works SD" ? [true,false,null] : [true,false])) {
       const messages = [...discussed,{role:"user",content:include === null ? "Please email me a recap." : include ? "Please email me the recap and include the program name." : "Email the plan but do not include the program name."}];
       const name = "prepare_guest_recap";
@@ -740,7 +752,302 @@ for (const [intro, question, partner, slug, privateDetail] of regionalCases) {
         assert.equal(text.includes("workforce.org/our-programs/"+slug),Boolean(include));
         assert.ok(!text.includes(privateDetail));
         assert.ok(text.includes("Practice interviewing"));
+        if (include && ["SBCS EXCEL","Connect2Work"].includes(partner)) {
+          assert.match(text,/Seven-day plan/);
+          assert.match(text,/Days 1–2.*Days 3–4.*Days 5–7/);
+        }
       }
     }
   });
 }
+
+test("matching repeated dictation and split correction require a fresh confirmation", async () => {
+  const history = [
+    {role:"assistant",content:null,tool_calls:[{id:"mode",function:{name:"contextual_update",arguments:"{}"}}]},
+    {role:"tool",tool_call_id:"mode",content:"Pierce website session mode: Voice Mode (microphone and spoken responses)."},
+    {role:"user",content:"Please email me a recap."},
+    {role:"assistant",content:null,tool_calls:[{id:"prep",function:{name:"prepare_guest_recap",arguments:"{}"}}]},
+    {role:"tool",tool_call_id:"prep",content:JSON.stringify({ok:true,delivery_id:crypto.randomUUID()})},
+    {role:"assistant",content:"I heard voice at pearce dot fund. Is that correct?"}
+  ];
+  async function answer(content) {
+    history.push({role:"user",content});
+    const result=await handleCustomLlmRoute(request(baseBody({messages:history})),env(async()=>assert.fail()));
+    const turns=await ssePayloads(result);
+    assert.doesNotMatch(JSON.stringify(turns),/send_voice_recap/);
+    const reply=turns.map(t=>t.choices[0].delta.content).join("");
+    history.push({role:"assistant",content:reply});
+    return reply;
+  }
+  assert.match(await answer("My email address is voice at example dot com. Please read it back before sending anything."),/voice at example dot com/);
+  assert.match(await answer("No, that's incorrect. Let me correct my email address. It's voice at Pierce dot fund. That's F-U-N-D."),/voice at pierce dot fund.*Is that correct/);
+  for (const content of ["Yes.", "Yes, that is correct. You have my permission to send the recap now."]) {
+    const tools = [{type:"function",function:{name:"send_voice_recap",parameters:{type:"object"}}}];
+    const res = await handleCustomLlmRoute(request(baseBody({messages:[...history,{role:"user",content}],tools})),{
+      ...env(async()=>assert.fail()),
+      PIERCE_DATA:{
+        async get(){return {etag:"1",text:async()=>JSON.stringify({...JSON.parse(history[4].content),kind:"elevenlabs_web_recap",status:"active",subject:"Test",body:"Test",expires_at:new Date(Date.now()+60000).toISOString()})}},
+        async put(){return {etag:"2"}}
+      }
+    });
+    const text = await res.text();
+    assert.match(text,/voice@pierce.fund/);
+    assert.doesNotMatch(text,/example.com/);
+  }
+  assert.match(await answer("My email is voice at Pierce dot fund. That's V-O-I-C-E at P-I-E-R-C-E dot F-U-N-D."),/voice at pierce dot fund.*Is that correct/);
+  assert.match(await answer("No, it's voice at pearce dot fund. That's V-O-I-C-E at P-I-E-R-C-E dot F-U-N-D."),/spell the entire address/);
+  assert.match(await answer("No, that's wrong."),/one part at a time/);
+  assert.match(await answer("V-O-I-C-E"),/first part as V, O, I, C, E/);
+  assert.match(await answer("P-I-E-R-C-E dot F-U-N-D."),/voice at pierce dot fund.*Is that correct/);
+  assert.match(await answer("Cancel."),/won’t send/);
+});
+
+test("Voice Mode solicits missing local context and understands short replies", async () => {
+  const mode = [
+    {role:"assistant",content:null,tool_calls:[{id:"mode",function:{name:"contextual_update",arguments:"{}"}}]},
+    {role:"tool",tool_call_id:"mode",content:"Pierce website session mode: Voice Mode (microphone and spoken responses)."}
+  ];
+  const intro = "I recently moved to San Diego County and I'm having difficulty finding a job.";
+  const answer = async (history,content) => {
+    history.push({role:"user",content});
+    const res = await handleCustomLlmRoute(request(baseBody({messages:history})),env(async()=>stream({response:"Continue coaching."})));
+    const reply=(await ssePayloads(res)).map(t=>t.choices[0].delta.content).join("");
+    history.push({role:"assistant",content:reply});
+    return reply;
+  };
+  const history=[...mode];
+  assert.match(await answer(history,intro),/city or neighborhood/);
+  assert.match(await answer(history,"El Cajon."),/How old/);
+  for (const age of ["22.", "Twenty two", "I’m twenty-two years old."]) {
+    assert.match(await answer([...history],age),/attending school/);
+  }
+  assert.match(await answer(history,"Twenty-two."),/attending school/);
+  assert.doesNotMatch(await answer(history,"No."),/How old|attending school|city or neighborhood/);
+  assert.match(await answer([...history],"I recently moved to the United States. My English isn't perfect, and I have no American work experience."),/Connect2Work/);
+  await answer(history,"I recently moved to the United States. I’m still learning English.");
+  assert.match(await answer(history,"What local organization can help me improve my English and find work?"),/Connect2Work/);
+  for (const response of ["Skip.","I'm 22 in El Cajon, California. I'm not in school.","I'm 45 in El Cajon, California."]) {
+    const branch=history.slice(0,4);
+    assert.equal(await answer(branch,response),"Continue coaching.");
+  }
+});
+
+for (const explicit of [true,false,"natural","interrupted"]) test("Oceanside voice recap prepares once across clock update, explicit request = "+explicit, async () => {
+  const messages = [];
+  function result(id,name,content,args="{}") {
+    messages.push({role:"assistant",content:null,tool_calls:[{id,function:{name,arguments:args}}]},
+      {role:"tool",tool_call_id:id,content});
+  }
+  result("mode","contextual_update","Pierce website session mode: Voice Mode (microphone and spoken responses).");
+  const tools=["prepare_guest_recap","send_voice_recap","end_call"].map(name=>({type:"function",function:{name,parameters:{type:"object"}}}));
+  let stored, version=0, preparations=0;
+  const sent=[];
+  const bindings={
+    ...env(async()=>assert.fail("The spoken plan is already available")),
+    ELEVENLABS_TOOL_BEARER_TOKEN:SECRET,PIERCE_ENV:"staging",
+    EMAIL:{async send(m){sent.push(m.to);return {messageId:"mock"}}},
+    PIERCE_DATA:{async get(){return {etag:String(version),text:async()=>stored}},async put(k,v){stored=v;return {etag:String(++version)}}}
+  };
+  async function turn(content) {
+    if(content) messages.push({role:"user",content});
+    const res=await handleCustomLlmRoute(request(baseBody({messages,tools})),bindings);
+    const chunks=(await ssePayloads(res)).map(t=>t.choices[0].delta);
+    const call=chunks.flatMap(c=>c.tool_calls||[])[0];
+    if(call) return call.function;
+    const reply=chunks.map(c=>c.content).join("");
+    messages.push({role:"assistant",content:reply});
+    return reply;
+  }
+  async function runTool(path,call){
+    if(path==="prepare-guest-recap") preparations++;
+    const response=await handleElevenLabsToolRoute(new Request("https://staging.example/tools/"+path,{
+      method:"POST",headers:{authorization:"Bearer "+SECRET,"content-type":"application/json"},body:call.arguments
+    }),bindings);
+    assert.equal(response.status,200);
+    return response.text();
+  }
+  assert.match(await turn(regionalCases[2][0]),/Pride Works/);
+  assert.match(await turn("Please create a seven-day action plan for IT support."),/Day 1.*Day 7/);
+  if (explicit==="interrupted") {
+    messages.at(-1).content="Here’s a...";
+    messages.push({role:"user",content:"I have."},{role:"assistant",content:"Does that sound accurate to you?"});
+  } else messages.push({role:"user",content:"Please include the program name and link. Leave my identity out."},{role:"assistant",content:"Would you like me to email you that recap?"});
+  const prep=await turn(explicit==="interrupted" ? "Yes, that sounds accurate, and, uh, I like that. Can you please emai- email me a recap and include the program name and link?" : explicit==="natural" ? "Well, I like that. C- can you please email me the recap, include the program name and link?" : explicit ? "Please email me the recap and include the program name and link." : "Yes.");
+  assert.equal(prep.name,"prepare_guest_recap");
+  result("prep",prep.name,await runTool("prepare-guest-recap",prep),prep.arguments);
+  for(const text of [JSON.parse(stored).body,JSON.parse(stored).html]){
+    assert.match(text,/Day 1.*IT support.*Day 7/);
+    assert.match(text,/pride-works-sd/);
+  }
+  assert.match(await turn(),/Please say or spell/);
+  if(explicit==="natural") {
+    for(const t of ["Yes, voice@pierce.fund.","Well, it's voice@pierce.fund.","V-O-I-C-E @ P-I-E-R-C-E.fund."]) assert.match(await turn(t),/voice at pierce dot fund/);
+  } else {
+  assert.match(await turn("Yes. It's, um... My email address is voice@example.com."),/example dot com/);
+  assert.match(await turn("No, it's voice at Pierce dot fund."),/pierce dot fund/);
+  }
+  result("clock","contextual_update","Pierce website voice wrap-up window.");
+  const send=await turn("Yes.");
+  assert.equal(send.name,"send_voice_recap");
+  assert.equal(sent.length,0);
+  const checkpoint=messages.length;
+  result("pending",send.name,JSON.stringify({ok:false,reason:"email_delivery_in_progress"}),send.arguments);
+  assert.match(await turn(),/waiting for confirmation/);
+  messages.length=checkpoint;
+  result("fail",send.name,JSON.stringify({ok:false}),send.arguments);
+  assert.match(await turn(),/couldn’t confirm email delivery/);
+  assert.match(await turn("Yes, can you repeat it?"),/Pride Works.*What else/);
+  messages.length=checkpoint;
+  if(explicit==="interrupted") messages.push({role:"user",content:"Well, um, yes. Can you repeat my next step? I wanna make sure I know what to do tomorrow."});
+  result("sent",send.name,await runTool("send-voice-recap",send),send.arguments);
+  assert.match(await turn(),explicit==="interrupted" ? /emailed.*Pride Works.*What else/ : /Before we finish/);
+  if(explicit!=="interrupted") assert.match(await turn("Yes, please."),/Pride Works.*What else/);
+  assert.deepEqual(sent,["voice@pierce.fund"]);
+  assert.equal(preparations,1);
+});
+
+test("web Voice never speaks an address request before the recap tool succeeds", async () => {
+  const mode = [
+    {role:"assistant",content:null,tool_calls:[{id:"mode",function:{name:"contextual_update",arguments:"{}"}}]},
+    {role:"tool",tool_call_id:"mode",content:"Pierce website session mode: Voice Mode (microphone and spoken responses)."}
+  ];
+  const tools = [{type:"function",function:{name:"prepare_guest_recap",parameters:{type:"object"}}}];
+  for (const text of ["Well, I like that. Can you please email me the recap?", "Could you send me the recap by email?"]) {
+    let forced;
+    const q = baseBody({messages:[...mode,{role:"user",content:text}],tools});
+    const first = await handleCustomLlmRoute(request(q), env(async(_name,input)=>{
+      forced=input.tool_choice?.function.name;
+      // Simulate a model that ignores the requested tool and asks too early.
+      return stream({response:"Could you please provide your email address?"});
+    }));
+    assert.equal(forced,"prepare_guest_recap");
+    const result = (await ssePayloads(first)).map(c=>c.choices[0].delta.content).join("");
+    assert.match(result,/haven’t prepared/);
+    assert.doesNotMatch(result,/provide your email/);
+    const second = await handleCustomLlmRoute(request(q),env(async()=>stream({
+      response:"What is your email address?",tool_calls:[{id:"prep",type:"function",function:{name:"prepare_guest_recap",arguments:{email_consent:true,career_goal:"Explore IT support",strength:"Customer service",guidance:"Practice troubleshooting",next_step:"Review roles"}}}]
+    })));
+    const deltas = (await ssePayloads(second)).map(c=>c.choices[0].delta);
+    assert.equal(deltas.flatMap(c=>c.tool_calls??[]).length,1);
+    assert.doesNotMatch(deltas.map(c=>c.content).join(""),/your email address/);
+    const prepared = [
+      ...q.messages,
+      {role:"assistant",content:null,tool_calls:[{id:"prep",function:{name:"prepare_guest_recap",arguments:"{}"}}]},
+      {role:"tool",tool_call_id:"prep",content:JSON.stringify({ok:true,delivery_id:crypto.randomUUID()})}
+    ];
+    const third=await handleCustomLlmRoute(request({...q,messages:prepared}),env(async()=>assert.fail()));
+    const say=(await ssePayloads(third)).map(c=>c.choices[0].delta.content).join("");
+    assert.equal((say.match(/say or spell the email address/gi)||[]).length,1);
+    assert.match(say,/Your recap is ready/);
+  }
+});
+
+test("staging diagnoses a mismatched readback without sending or silently replacing it; a new correct readback can send once",async()=>{
+  const deliveryId=crypto.randomUUID(), history=[
+    {role:"assistant",content:null,tool_calls:[{id:"mode",function:{name:"contextual_update",arguments:"{}"}}]},
+    {role:"tool",tool_call_id:"mode",content:"Pierce website session mode: Voice Mode (microphone and spoken responses)."},
+    {role:"user",content:"Please email me the recap."},
+    {role:"assistant",content:null,tool_calls:[{id:"prep",function:{name:"prepare_guest_recap",arguments:"{}"}}]},
+    {role:"tool",tool_call_id:"prep",content:JSON.stringify({ok:true,delivery_id:deliveryId})},
+    {role:"assistant",content:"Your recap is ready. Please say or spell the email address now so I can read it back before sending."}
+  ];
+  const tools=["prepare_guest_recap","send_voice_recap"].map(name=>({type:"function",function:{name,parameters:{type:"object"}}}));
+  let etag=1;
+  let stored=JSON.stringify({delivery_id:deliveryId,kind:"elevenlabs_web_recap",status:"active",subject:"Fictional",body:"Test",expires_at:new Date(Date.now()+60_000).toISOString()});
+  const sent=[];
+  const stage={...env(async()=>assert.fail()),PIERCE_ENV:"staging",ELEVENLABS_TOOL_BEARER_TOKEN:SECRET,EMAIL:{async send(m){sent.push(m.to);return {messageId:"fake"};}},PIERCE_DATA:{
+    async get(){return {etag:String(etag),text:async()=>stored}},
+    async put(_k,v,o){assert.equal(o.onlyIf.etagMatches,String(etag));stored=v;return {etag:String(++etag)};}
+  }};
+  async function turn(input){
+    history.push({role:"user",content:input});
+    const res=await handleCustomLlmRoute(request(baseBody({messages:history,tools})),stage);
+    const d=(await ssePayloads(res)).map(x=>x.choices[0].delta);
+    const call=d.flatMap(x=>x.tool_calls??[])[0]; if(call)return call.function;
+    const say=d.map(x=>x.content).join(""); history.push({role:"assistant",content:say});return say;
+  }
+  assert.match(await turn("Voice at Pearce dot fund."),/voice at pearce dot fund/);
+  assert.match(await turn("Yes."),/haven’t sent.*test inbox/);
+  assert.equal(JSON.parse(stored).voice_confirmation,undefined);
+  assert.deepEqual(sent,[]);
+  assert.match(await turn("No, that's incorrect. V. O. I. C. E. at P. I. E. R. C. E. dot F. U. N. D."),/voice at pierce dot fund.*Is that correct/);
+  assert.deepEqual(sent,[]);
+  const call=await turn("Yes.");
+  assert.equal(call.name,"send_voice_recap");
+  assert.equal(JSON.parse(call.arguments).email,"voice@pierce.fund");
+  const send=()=>handleElevenLabsToolRoute(new Request("https://staging.example/tools/send-voice-recap",{
+    method:"POST",headers:{authorization:"Bearer "+SECRET,"content-type":"application/json"},body:call.arguments
+  }),stage);
+  assert.equal((await send()).status,200);
+  assert.equal((await send()).status,200);
+  assert.deepEqual(sent,["voice@pierce.fund"]);
+});
+
+for (const providerFails of [false,true]) test("server-owned web recap preserves sequence and sends at most once, provider failure="+providerFails, async()=>{
+  const deliveryId=crypto.randomUUID();
+  const clock = {
+    role:"assistant",content:null,tool_calls:[{id:"clock",function:{name:"contextual_update",arguments:"{}"}}]
+  };
+  const history = [
+    {role:"assistant",content:null,tool_calls:[{id:"mode",function:{name:"contextual_update",arguments:"{}"}}]},
+    {role:"tool",tool_call_id:"mode",content:"Pierce website session mode: Voice Mode (microphone and spoken responses)."},
+    {role:"user",content:regionalCases[2][0]},
+    {role:"assistant",content:"Start with Climb Hire Pride Works SD."},
+    {role:"user",content:"Please create a seven-day action plan for IT support."},
+    {role:"assistant",content:"We can start with the program, then update your resume."},
+    {role:"user",content:"Include the program name and link."},
+    {role:"assistant",content:"Would you like me to email you a recap of this session?"},
+    {role:"user",content:"Yes."}
+  ];
+  const tools=["prepare_guest_recap"].map(name=>({type:"function",function:{name,parameters:{type:"object"}}}));
+  let etag=1;
+  let stored=JSON.stringify({delivery_id:deliveryId,kind:"elevenlabs_web_recap",status:"active",subject:"Fictional",body:"Test",expires_at:new Date(Date.now()+60_000).toISOString()});
+  let providerCalls=0;
+  let modelCalls=0;
+  const stage={...env(async()=>{modelCalls++;return stream({response:"Let me know when you’re ready."});}),
+    PIERCE_ENV:"staging",PIERCE_SERVER_OWNED_VOICE_RECAP:"true",EMAIL:{async send(m){assert.equal(m.to,"voice@pierce.fund");providerCalls++;if(providerFails)throw Error("Fictional transport failed");return {messageId:"fake"};}},
+    PIERCE_DATA:{async get(){const v=stored;return {etag:String(etag),text:async()=>v}},async put(_k,v,o){if(o.onlyIf.etagMatches!==String(etag))return null;stored=v;return {etag:String(++etag)};}}
+  };
+  async function run(messages) {
+    const d=(await ssePayloads(await handleCustomLlmRoute(request(baseBody({messages,tools})),stage))).map(x=>x.choices[0].delta);
+    return {calls:d.flatMap(x=>x.tool_calls??[]),text:d.map(x=>x.content??"").join("")};
+  }
+  const pre=await run(history);
+  assert.equal(pre.calls[0].function.name,"prepare_guest_recap");
+  assert.equal(pre.text,"");
+  const prepared=[
+    ...history,
+    {role:"assistant",content:null,tool_calls:[{id:"p",function:{name:"prepare_guest_recap",arguments:"{}"}}]},
+    {role:"tool",tool_call_id:"p",content:JSON.stringify({ok:true,delivery_id:deliveryId})}
+  ];
+  const prompt=await run(prepared);
+  assert.match(prompt.text,/Your recap is ready.*say or spell the email address/);
+  assert.doesNotMatch((await run(prepared)).text,/say or spell|your email address/);
+  const waiting=[...prepared,{role:"assistant",content:prompt.text}];
+  const wrong=[...waiting,{role:"user",content:"Voice at Pearce dot fund."}];
+  const wrongRead=await run(wrong);
+  assert.match(wrongRead.text,/pearce dot fund/);
+  const miss=await run([...wrong,{role:"assistant",content:wrongRead.text},{role:"user",content:"Yes."}]);
+  assert.match(miss.text,/haven’t sent.*test inbox/);
+  const addressed=[...wrong,{role:"assistant",content:wrongRead.text},{role:"user",content:"No, that’s incorrect. Voice at Pierce dot fund."}];
+  const right=await run(addressed);
+  assert.match(right.text,/pierce dot fund.*Is that correct/);
+  const readback=[...addressed,{role:"assistant",content:right.text},clock,{role:"tool",tool_call_id:"clock",content:"Pierce website voice wrap-up window."}];
+  const interrupted=await run([...readback,{role:"user",content:"Yes. Wait. Can you repeat my first step?"}]);
+  assert.doesNotMatch(interrupted.text,/was emailed/);
+  const cancelled=await run([...readback,{role:"user",content:"Cancel."}]);
+  assert.match(cancelled.text,/won’t send/);
+  assert.equal(providerCalls,0);
+  const confirmed=[...readback,{role:"user",content:"Yes."}];
+  const result=await run(confirmed);
+  assert.equal(result.calls.length,0, "No second vendor tool is needed to send");
+  assert.match(result.text,providerFails?/couldn’t verify.*won’t try again/i:/Your recap was emailed/);
+  assert.equal(providerCalls,1);
+  const replay=await run(confirmed);
+  assert.match(replay.text,providerFails?/couldn’t verify/i:/Your recap was emailed/);
+  assert.equal(providerCalls,1);
+  const followup=await run([...confirmed,{role:"assistant",content:result.text},{role:"user",content:"Yes, please."}]);
+  assert.match(followup.text,/Pride Works/);
+  assert.equal(providerCalls,1);
+  assert.doesNotMatch(stored,/voice@pierce.fund/);
+});

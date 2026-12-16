@@ -115,6 +115,7 @@
       },
       "vars": {
         "PIERCE_ENV": "staging",
+        "PIERCE_SERVER_OWNED_VOICE_RECAP": "true",
         "PIERCE_PUBLIC_BASE_URL": "https://pierce-voice-cloudflare-staging.piercefund.workers.dev",
         "PIERCE_CHECK_IN_URL": "https://pierce-voice-cloudflare-staging.piercefund.workers.dev/check-in",
         "OPENAI_API_BASE": "https://api.openai.com",
