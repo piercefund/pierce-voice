@@ -82,6 +82,7 @@
   },
   "vars": {
     "PIERCE_ENV": "production",
+    "PIERCE_SERVER_OWNED_VOICE_RECAP": "true",
     "PIERCE_PUBLIC_BASE_URL": "https://voice.pierce.fund",
     "PIERCE_CHECK_IN_URL": "https://voice.pierce.fund/check-in",
     "PIERCE_EMAIL_ENTRY_BASE_URL": "https://voice.pierce.fund",
