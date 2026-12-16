@@ -1038,7 +1038,8 @@ for (const providerFails of [false,true]) test("server-owned web recap preserves
   const cancelled=await run([...readback,{role:"user",content:"Cancel."}]);
   assert.match(cancelled.text,/won’t send/);
   assert.equal(providerCalls,0);
-  const confirmed=[...readback,{role:"user",content:"Yes."}];
+  // The browser used this natural confirmation, not the harness’s simple Yes.
+  const confirmed=[...readback.slice(2),{role:"user",content:"That's correct."}];
   const result=await run(confirmed);
   assert.equal(result.calls.length,0, "No second vendor tool is needed to send");
   assert.match(result.text,providerFails?/couldn’t verify.*won’t try again/i:/Your recap was emailed/);
@@ -1050,4 +1051,32 @@ for (const providerFails of [false,true]) test("server-owned web recap preserves
   assert.match(followup.text,/Pride Works/);
   assert.equal(providerCalls,1);
   assert.doesNotMatch(stored,/voice@pierce.fund/);
+});
+
+test("Chrome 4C: Yes to 'Would you like an email recap of this session?' prepares before asking", async () => {
+  const messages = [
+    {role:"assistant",content:null,tool_calls:[{id:"mode",function:{name:"contextual_update",arguments:"{}"}}]},
+    {role:"tool",tool_call_id:"mode",content:"Pierce website session mode: Voice Mode (microphone and spoken responses)."},
+    {role:"user",content:"I'm in Oceanside and want to move from retail to IT support."},
+    {role:"assistant",content:"Your next step is to work on your résumé. Does that sound accurate?"},
+    {role:"user",content:"Yes."},
+    {role:"assistant",content:"Would you like an email recap of this session?"},
+    {role:"user",content:"Yes."}
+  ];
+  const tools=[{type:"function",function:{name:"prepare_guest_recap",parameters:{type:"object"}}}];
+  const stage={...env(async (_, input) => {
+    if (input.tool_choice?.function?.name !== "prepare_guest_recap") {
+      return stream({response:"Could you please say the complete email address you would like the recap sent to?"});
+    }
+    return stream({tool_calls:[{id:"prepare",function:{name:"prepare_guest_recap",arguments:JSON.stringify({
+      email_consent:true,career_goal:"Find an IT support role",strength:"Retail",guidance:"Practice interview answers",next_step:"Update résumé"
+    })}}]});
+  }), PIERCE_SERVER_OWNED_VOICE_RECAP:"true"};
+  const reply=async (history)=>ssePayloads(await handleCustomLlmRoute(request(baseBody({messages:history,tools})),stage));
+  const beforeConsent=await reply(messages.slice(0,-2));
+  assert.doesNotMatch(JSON.stringify(beforeConsent),/tool_calls|say the complete email address/);
+  const chunks=await reply(messages);
+  const deltas=chunks.map(x=>x.choices[0].delta);
+  assert.deepEqual(deltas.flatMap(d=>d.tool_calls??[]).map(c=>c.function.name),["prepare_guest_recap"]);
+  assert.doesNotMatch(deltas.map(d=>d.content??"").join(""),/email address/);
 });

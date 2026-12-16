@@ -503,6 +503,10 @@ function recapOptions(messages) {
 }
 
 const recapEmailOffer = /would you like me to (?:e-?mail you|send you) (?:that|a|the|your) (?:career |session )?(?:recap|summary)(?: of (?:this|the|our) session)?(?: by e-?mail)?[?.!]?[\s”"]*$/i;
+const alternateVoiceRecapOffer = /\bwould you like (?:an? |the |your )e-?mail (?:career |session )?(?:recap|summary)(?: of (?:this|the|our) session)?[?.!]?[\s”"]*$/i;
+const isVoiceRecapOffer = (text, serverOwned) =>
+  recapEmailOffer.test(text) || (serverOwned && alternateVoiceRecapOffer.test(text));
+
 const voiceSent = "Your recap was emailed. Before we finish, would you like a reminder of your first step or do you have another question?";
 const voiceUnknown = "I couldn’t verify that your recap was sent. I won’t try again automatically or ask for your address again. Would you like me to repeat your next step?";
 const requestVoiceAddress = "Your recap is ready. Please say or spell the email address now so I can read it back before sending.";
@@ -517,7 +521,7 @@ function safeRequest(body, origin, serverOwnedEnabled = false) {
   const latestGuestMessage = messages[lastUserIndex]?.content || "";
   const hasSpokenRecapOffer = messages.some((message) =>
     message.role === "assistant" && typeof message.content === "string" &&
-    recapEmailOffer.test(message.content)
+    isVoiceRecapOffer(message.content, serverOwnedEnabled)
   );
   const guestExplicitlyAskedToEnd = /\b(?:please\s+)?(?:end|stop|hang up|disconnect)\s+(?:the\s+)?(?:call|session|conversation)\b|\b(?:i(?:'m| am) done|that's all|goodbye|gotta go|need to go|have to go)\b/i.test(latestGuestMessage.trim());
   const options = recapOptions(messages);
@@ -618,10 +622,19 @@ function safeRequest(body, origin, serverOwnedEnabled = false) {
   }
   // Read back one unambiguous address from the latest spoken turn before
   // offering any send action. A correction requires a new confirmation.
-  const voiceMode = conversationCalls.some(call => call.function.name === "contextual_update" &&
+  const hasExplicitVoiceMode = conversationCalls.some(call => call.function.name === "contextual_update" &&
     [call.function.arguments, conversationToolResult(call)?.content].some(text =>
       text?.includes("Pierce website session mode: Voice Mode (microphone and spoken responses).")));
+  // ElevenLabs can truncate early context on long calls. A completed preparation
+  // followed by our unique spoken prompt is also a marker of this Voice flow.
+  const serverPromptInHistory = serverOwnedEnabled && preparation && messages
+    .slice(messages.indexOf(preparation) + 1).some(m =>
+      m.role === "assistant" && m.content.trim() === requestVoiceAddress);
+  const voiceMode = hasExplicitVoiceMode || Boolean(serverPromptInHistory);
   const serverOwnedVoice = serverOwnedEnabled && voiceMode;
+  if (serverOwnedVoice) {
+    messages[0].content += "\nThe server handles this website Voice Mode email handoff. Offer email as ‘Would you like me to email you that recap?’ Never collect an address yourself, invoke a separate send, announce delivery yourself, or direct the guest to an Email my recap button.";
+  }
   if (voiceMode) {
     messages[0].content += "\nIf the guest wants to keep exploring, answer their questions and defer further recap offers until they ask or the four-minute wrap-up window begins. After a spoken correction, ask for the complete spelling if any part is unclear. Never guess a domain. Prepare the requested recap before collecting the address. A time warning is never consent.";
     if (conversationCalls.some(call => call.function.name === "contextual_update" &&
@@ -745,7 +758,7 @@ function safeRequest(body, origin, serverOwnedEnabled = false) {
     !/\b(?:no|never|cancel|skip|don['’]t|do not|wait|hold off)\b/i.test(latestGuestMessage) &&
     (/^(?:yes[,!. ]+)?(?:please |i(?: would|['’]d) like you to )?email me (?:the |a |my |that |this )?(?:career |session )?(?:recap|summary|plan|it)\b/i.test(emailRequest) ||
      /^(?:please )?send (?:me (?:the |a |my |that |this )?(?:recap|summary|plan)|(?:the |my |that |this )?(?:recap|summary|plan|it) to me) (?:by|via|over) e-?mail\b/i.test(emailRequest) ||
-     (confirmed.test(latestGuestMessage.trim()) && recapEmailOffer.test(readback?.content || "")));
+     (confirmed.test(latestGuestMessage.trim()) && isVoiceRecapOffer(readback?.content || "", serverOwnedVoice)));
   // An interruption can truncate the assistant transcript even after playback.
   const requestedWeek = messages.some(m => m.role === "user" &&
     /\b(?:give me|help me|create|make|suggest)\b[^.!?]*\b(?:7|seven)[ -]day (?:action )?plan\b/i.test(m.content) &&
@@ -797,10 +810,12 @@ function safeRequest(body, origin, serverOwnedEnabled = false) {
   return {
     messages,
     suppressEarlyVoiceAddress: voiceMode && (!preparation || serverOwnedVoice),
+    serverOwnedVoice,
     directVoiceSend: serverOwnedVoice && Boolean(forcedRecapSend),
     tools: tools?.filter(({ function: { name } }) =>
       !(voiceMode && recapSendAttempted && ["prepare_guest_recap","send_voice_recap","send_test_recap","complete_career_session"].includes(name)) &&
       (!prepareNow || name === "prepare_guest_recap") &&
+      !(serverOwnedVoice && !prepareNow && name === "prepare_guest_recap") &&
       !(voiceMode && preparation && name === "prepare_guest_recap") &&
       (!forcedRecapSend || name === "send_voice_recap") &&
       (name !== "send_voice_recap" || Boolean(forcedRecapSend)) &&
@@ -881,7 +896,7 @@ function recapResponse({ forced_recap_send: args, prepareRecap, quietRecap, read
   });
 }
 
-function adaptStream(upstream, tools, retryWithoutTools, options, messages, preparing, suppressEarlyVoiceAddress) {
+function adaptStream(upstream, tools, retryWithoutTools, options, messages, preparing, suppressEarlyVoiceAddress, serverOwnedVoice) {
   const enabledTools = new Set((tools || []).map(({ function: tool }) => tool.name));
   const source = upstream instanceof Response ? upstream.body : upstream;
   if (!source || typeof source.getReader !== "function") throw new TypeError("invalid_ai_stream");
@@ -965,6 +980,10 @@ function adaptStream(upstream, tools, retryWithoutTools, options, messages, prep
     // Plain-text tool instructions are neither executable calls nor guest replies.
     if (/\b(?:lookup[ _]+(?:resource[ _]+directory|onet[ _]+career)|(?:look up|lookup)\b[^.!?]*\b(?:career keyword|location\s*[:=]))/i.test(spoken)) {
       return "";
+    }
+    if (serverOwnedVoice && /\b(?:e-?mail(?:ed|ing)?|send|sent|deliver(?:ed|y)?)\b/i.test(spoken) &&
+        /\b(?:email my recap|recap was (?:e-?mailed|sent)|(?:couldn['’]t|could not|unable to|didn['’]t) (?:send|e-?mail|deliver)|have not e-?mailed)\b/i.test(spoken)) {
+      return "Would you like to go over your next step or ask another question?";
     }
     if (/\b(?:use|select|click|tap|choose) (?:the )?[“"']?email my recap/i.test(spoken) &&
         (messages.some(m=>m.tool_calls?.some(c=>c.function.name==="send_voice_recap")) || messages.some(m=>m.role==="assistant" && (m.content===voiceSent || m.content===voiceUnknown)))) {
@@ -1136,7 +1155,7 @@ export async function handleCustomLlmRoute(request, env) {
 
   let upstream;
   try {
-    const { suppressEarlyVoiceAddress: _suppressEarlyVoiceAddress, directVoiceSend: _directVoiceSend, ...modelInput } = input;
+    const { suppressEarlyVoiceAddress: _suppressEarlyVoiceAddress, directVoiceSend: _directVoiceSend, serverOwnedVoice: _serverOwnedVoice, ...modelInput } = input;
     upstream = await env.AI.run(MODEL, modelInput);
   } catch {
     return genericError(502, "upstream_error");
@@ -1155,7 +1174,7 @@ export async function handleCustomLlmRoute(request, env) {
             !/couldn’t finish that response|having trouble responding right now|\[thought\]/i.test(content)))
           .map(({ role, content }) => ({ role, content }))
       ]
-    }), recapOptions(input.messages), input.messages, Boolean(input.tool_choice), input.suppressEarlyVoiceAddress);
+    }), recapOptions(input.messages), input.messages, Boolean(input.tool_choice), input.suppressEarlyVoiceAddress, input.serverOwnedVoice);
   } catch {
     return genericError(502, "upstream_error");
   }
