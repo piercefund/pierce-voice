@@ -84,3 +84,12 @@
 .pierce-voice-footer { margin-top: auto; }
 .pierce-voice-footer strong, .pierce-voice-footer a { display: block; }
 .pierce-voice-footer strong { margin-bottom: .35rem; font-weight: 800; }
+.pierce-summary { width: min(100% - 2.5rem, 44rem); margin: 0 auto 1.75rem; color: #133744; }
+.pierce-summary summary { cursor: pointer; font-weight: 700; padding: .65rem 0; }
+.pierce-summary dt { font-weight: 700; }
+.pierce-summary dd { margin: .2rem 0 .8rem; overflow-wrap: anywhere; }
+.pierce-summary form { width: 100%; box-sizing: border-box; }
+.pierce-summary label { width: 100%; }
+.pierce-summary input:not([type=checkbox]) { display: block; width: 100%; box-sizing: border-box; padding: .65rem; font: inherit; border: 1px solid #9fb8bf; border-radius: .5rem; }
+.pierce-summary code { overflow-wrap: anywhere; }
+.pierce-summary p:empty { display: none; }
