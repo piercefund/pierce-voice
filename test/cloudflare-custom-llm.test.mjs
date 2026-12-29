@@ -1180,3 +1180,13 @@ test("every career guest hears a complete seven-day plan and receives the same p
   assert.match(spoken,/Day 1, find a job posting for IT support/);
   assert.match(delivered,/Day 1, find a job posting for IT support/);
 });
+
+test("offers the complete plan before a model initiated call ending",async()=>{
+  const d=await liveRetest(["I want a career in IT support."],
+    {tool_calls:[{id:"end",function:{name:"end_call",arguments:{}}}]});
+  const spoken=d.map(x=>x.content||"").join("");
+  assert.match(spoken,/Here’s your seven-day action plan/);
+  for(let i=1;i<=7;i++)assert.match(spoken,new RegExp("Day "+i+"[, :]"));
+  assert.match(spoken,/Would you like me to email you that recap/);
+  assert.doesNotMatch(JSON.stringify(d),/"name":"end_call"/);
+});
