@@ -803,6 +803,7 @@ function safeRequest(body, origin, serverOwnedEnabled = false) {
   }
   const week = inferredCareerPlan;
   const existingWeek = week && spokenWeek(messages);
+  const planAtOffer = voiceMode && !preparation && !recapSendAttempted && !guestExplicitlyAskedToEnd && !existingWeek && week;
   if (voiceMode && week && !existingWeek && !preparation && !recapSendAttempted &&
       !guestExplicitlyAskedToEnd && messages.at(-1)?.role === "user" &&
       /^(?:please )?(?:can (?:we|you) )?(?:wrap up|summarize|recap|give me a recap)\b/i.test(latestGuestMessage) &&
@@ -874,7 +875,7 @@ function safeRequest(body, origin, serverOwnedEnabled = false) {
   );
   return {
     messages,
-    planAtOffer: voiceMode && !preparation && !recapSendAttempted && !guestExplicitlyAskedToEnd && !existingWeek && week,
+    planAtOffer,
     suppressEarlyVoiceAddress: voiceMode && (!preparation || serverOwnedVoice),
     serverOwnedVoice,
     directVoiceSend: serverOwnedVoice && Boolean(forcedRecapSend),
@@ -887,7 +888,7 @@ function safeRequest(body, origin, serverOwnedEnabled = false) {
       (name !== "send_voice_recap" || Boolean(forcedRecapSend)) &&
       (name !== "send_test_recap" || internalRecapTest) &&
       !(voiceMode && finalQuestion && name === "end_call") &&
-      !(name === "end_call" && !hasSpokenRecapOffer && !guestExplicitlyAskedToEnd) &&
+      !(name === "end_call" && !hasSpokenRecapOffer && !guestExplicitlyAskedToEnd && !planAtOffer) &&
       !(guestAskedQuestion && !prepareNow && closingTools.includes(name)) &&
       !(guestOnlyAcknowledged && !recapEmailSent && ["end_call", "complete_career_session"].includes(name)) &&
       !((openingCheckIn || completedDirectoryLookup) && closingTools.includes(name)) &&
@@ -1005,9 +1006,10 @@ function adaptStream(upstream, tools, retryWithoutTools, options, messages, prep
           }
         }
         if (!sentToolCall) {
-          if (planAtOffer && isVoiceRecapOffer(publicReply,serverOwnedVoice) &&
+          if (planAtOffer && (endCall || isVoiceRecapOffer(publicReply,serverOwnedVoice) || /\b(?:goodbye|have a good day|take care|thanks for talking)\b/i.test(publicReply)) &&
               !spokenWeek([...messages,{role:"assistant",content:publicReply}])) {
             publicReply = introducePlan(planAtOffer)+" Would you like me to email you that recap?";
+            endCall = undefined;
           }
           controller.enqueue(encodeEvent(openAiChunk(id, created, {
             content: publicReply || (endCall ? "Thanks for talking with me. Take care." :
