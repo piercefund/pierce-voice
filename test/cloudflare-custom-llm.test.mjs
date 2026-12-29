@@ -643,7 +643,7 @@ test("a San Diego career change keeps both directory links and the weekly plan t
       assert.equal(text.includes("climbhire.co/job-training-programs-san-diego"),include);
       assert.equal(text.includes("20 hours a week"),include);
       assert.match(text,/Seven-day plan/);
-      assert.match(text,/update LinkedIn/);
+      assert.match(text,/Day 1.*Day 2.*Day 3.*Day 4.*Day 5.*Day 6.*Day 7/);
       assert.doesNotMatch(text,/it-apprenticeship|no verified resource/);
     }
   }
@@ -729,13 +729,13 @@ for (const [intro, question, partner, slug, privateDetail] of regionalCases) {
       const ask = {role:"user",content:"Can you give me a specific seven-day action plan? I don’t have money for training. Please include it in my recap."};
       const result = await handleCustomLlmRoute(request(baseBody({messages:[...discussed,ask]})),env(async()=>assert.fail()));
       const plan = (await ssePayloads(result)).map(t=>t.choices[0].delta.content).join("");
-      assert.match(plan,/Days 1–2.*Days 3–4.*Days 5–7/);
+      assert.match(plan,/Day 1.*Day 2.*Day 3.*Day 4.*Day 5.*Day 6.*Day 7/);
       discussed.push(ask,{role:"assistant",content:plan});
     }
     for (const include of (partner === "Pride Works SD" ? [true,false,null] : [true,false])) {
-      const messages = [...discussed,{role:"user",content:include === null ? "Please email me a recap." : include ? "Please email me the recap and include the program name." : "Email the plan but do not include the program name."}];
+      const messages = [...discussed,{role:"user",content:include === null ? "Please email me a recap." : include ? "Please email me the recap and include the program name." : "Please email the recap and do not include the program name."}];
       const name = "prepare_guest_recap";
-      const args = {email_consent:true,career_goal:"Find work",strength:"Communication",guidance:"Practice interviewing.\n"+privateDetail+"\n"+(include?"":partner),next_step:"Call the team."};
+      const args = {email_consent:true,career_goal:"Find work",strength:"Communication",guidance:"Practice interviewing.\n"+privateDetail+"\n"+(include === false ? partner : ""),next_step:"Call the team."};
       const tools = [{type:"function",function:{name,parameters:{type:"object"}}}];
       const response = await handleCustomLlmRoute(request(baseBody({messages,tools})),env(async()=>stream({
         tool_calls:[{id:"prepare",type:"function",function:{name,arguments:JSON.stringify(args)}}]
@@ -749,12 +749,13 @@ for (const [intro, question, partner, slug, privateDetail] of regionalCases) {
       }});
       assert.equal(result.status,200);
       for (const text of [stored.body,stored.html]) {
-        assert.equal(text.includes("workforce.org/our-programs/"+slug),Boolean(include));
+        assert.equal(text.includes("workforce.org/our-programs/"+slug), include === true);
+        assert.ok(text.includes("Seven-day plan"));
         assert.ok(!text.includes(privateDetail));
-        assert.ok(text.includes("Practice interviewing"));
+        assert.ok(!include || text.includes("Practice interviewing"));
         if (include && ["SBCS EXCEL","Connect2Work"].includes(partner)) {
           assert.match(text,/Seven-day plan/);
-          assert.match(text,/Days 1–2.*Days 3–4.*Days 5–7/);
+          assert.match(text,/Day 1.*Day 2.*Day 3.*Day 4.*Day 5.*Day 6.*Day 7/);
         }
       }
     }
@@ -1014,7 +1015,7 @@ for (const providerFails of [false,true]) test("server-owned web recap preserves
   }
   const pre=await run(history);
   assert.equal(pre.calls[0].function.name,"prepare_guest_recap");
-  assert.equal(pre.text,"");
+  assert.match(pre.text,/Day 1.*Day 7/);
   const prepared=[
     ...history,
     {role:"assistant",content:null,tool_calls:[{id:"p",function:{name:"prepare_guest_recap",arguments:"{}"}}]},
@@ -1024,6 +1025,14 @@ for (const providerFails of [false,true]) test("server-owned web recap preserves
   assert.match(prompt.text,/Your recap is ready.*say or spell the email address/);
   assert.doesNotMatch((await run(prepared)).text,/say or spell|your email address/);
   const waiting=[...prepared,{role:"assistant",content:prompt.text}];
+  const address={role:"user",content:"Voice@pierce.fund."};
+  const lost=await run([...history,waiting.at(-1),address]);
+  assert.match(lost.text,/lost track of the prepared recap/);
+  assert.deepEqual(lost.calls,[]);
+  const first=await run([...waiting,address]);
+  assert.match(first.text,/voice at pierce dot fund.*Is that correct/);
+  assert.deepEqual(first.calls,[]);
+  assert.equal(providerCalls,0);
   const wrong=[...waiting,{role:"user",content:"Voice at Pearce dot fund."}];
   const wrongRead=await run(wrong);
   assert.match(wrongRead.text,/pearce dot fund/);
@@ -1117,4 +1126,57 @@ test("Website Voice prepares on the first stuttered email request, not on refusa
     assert.deepEqual((await reply(phrase)).names,[],phrase);
   }
   assert.deepEqual((await reply("Can you email m- me a recap?",[])).names,[],"Do not alter non-website sessions");
+});
+
+async function liveRetest(turns, ...events) {
+  const messages=[
+    {role:"assistant",content:null,tool_calls:[{id:"mode",function:{name:"contextual_update",arguments:"{}"}}]},
+    {role:"tool",tool_call_id:"mode",content:"Pierce website session mode: Voice Mode (microphone and spoken responses)."},
+    ...turns.map((content,i)=>({role:i%2?"assistant":"user",content}))
+  ];
+  const tools=["end_call","prepare_guest_recap"].map(name=>({type:"function",function:{name,parameters:{type:"object"}}}));
+  const result=await handleCustomLlmRoute(request(baseBody({messages,tools})),{...env(async()=>stream(...events)),PIERCE_SERVER_OWNED_VOICE_RECAP:"true"});
+  return (await ssePayloads(result)).map(x=>x.choices[0].delta);
+}
+
+test("production retest: short farewell before one end action",async()=>{
+  const d=await liveRetest(["That’s everything I needed today. Have a great day, Pierce."]);
+  assert.match(d[1].content,/Take care/);
+  assert.equal(d[2].tool_calls[0].function.name,"end_call");
+  assert.equal(JSON.stringify(d).match(/end_call/g).length,1);
+});
+test("production retest: don't hang up on a last question",async()=>{
+  const d=await liveRetest(["Before we say goodbye, what should I do tomorrow?"],{response:"Call the coach."});
+  assert.doesNotMatch(JSON.stringify(d),/end_call/);
+  assert.match(JSON.stringify(d),/Call the coach/);
+});
+test("production retest: ask optional area early",async()=>{
+  assert.match(JSON.stringify(await liveRetest(["I work part-time jobs but really want a career in technology."])),/city and state/);
+});
+test("production retest: include all seven spoken days in an ordinary recap",async()=>{
+  const d=await liveRetest(["Please create a seven-day plan.","Day one, call SBCS. Day two, write a resume. Day three, practice. Day four, review jobs. Day five, apply. Day six, follow up. Day seven, reflect.","Please email me my recap."],
+    {tool_calls:[{id:"prep",function:{name:"prepare_guest_recap",arguments:{email_consent:true,guidance:"Contact SBCS.",next_step:"Follow the 7-day plan."}}}]});
+  const args=JSON.parse(d.find(x=>x.tool_calls).tool_calls[0].function.arguments);
+  assert.match(args.guidance,/Seven-day plan: Day 1: call SBCS.*Day 7: reflect/s);
+});
+test("production retest: omit plan when guest declines it",async()=>{
+  const d=await liveRetest(["Please create a seven-day plan.","Day one, call SBCS. Day two, write a resume. Day three, practice. Day four, review jobs. Day five, apply. Day six, follow up. Day seven, reflect.","Please email me my recap but leave out the plan."],
+    {tool_calls:[{id:"prep",function:{name:"prepare_guest_recap",arguments:{email_consent:true,guidance:"Contact SBCS."}}}]});
+  assert.equal(JSON.parse(d.find(x=>x.tool_calls).tool_calls[0].function.arguments).guidance,"Contact SBCS.");
+});
+
+test("every career guest hears a complete seven-day plan and receives the same plan by email",async()=>{
+  const intro="I’m 28, live in Oceanside, and want to start a career in IT support. I have no specific program in mind.";
+  const spokenOffer="Would you like me to email you that recap?";
+  const prepare={email_consent:true,career_goal:"Start in IT support.",strength:"Troubleshooting.",guidance:"One practical next step.",next_step:"Review your plan."};
+  const d=await liveRetest([intro,spokenOffer,"Please email me my recap."],
+    {tool_calls:[{id:"prep",function:{name:"prepare_guest_recap",arguments:prepare}}]});
+  const spoken=d.map(x=>x.content||"").join("");
+  assert.match(spoken,/Here’s your seven-day action plan/);
+  for(let i=1;i<=7;i++)assert.match(spoken,new RegExp("Day "+i+"[, :]"));
+  const delivered=JSON.parse(d.find(x=>x.tool_calls).tool_calls[0].function.arguments).guidance;
+  assert.match(delivered,/Seven-day plan:/);
+  for(let i=1;i<=7;i++)assert.match(delivered,new RegExp("Day "+i+"[, :]"));
+  assert.match(spoken,/Day 1, find a job posting for IT support/);
+  assert.match(delivered,/Day 1, find a job posting for IT support/);
 });
