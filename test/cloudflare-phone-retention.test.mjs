@@ -62,3 +62,27 @@ test("the retention alarm deletes all temporary call state", async () => {
   assert.equal(storage.values.size, 0);
   assert.equal(storage.alarm, null);
 });
+
+test("at exactly 24 hours a retry cannot retain phone records or live caller details", async t => {
+  const start = Date.parse("2026-12-12T12:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const storage = new MockDurableStorage();
+  const call = new PiercePhoneCall({ storage }, {});
+  const deadline = await call.ensureRetentionDeadline();
+  assert.equal(deadline, start + 86400000);
+  Object.assign(call.state, { callerPhone: "private", verifiedPhoneWalkInEmail: "private",
+    pendingCareerSummary: { private: true }, callerBooking: { private: true } });
+  let closed = false;
+  call.socket = { close() { closed = true; } };
+  await storage.put("call_state", { private: true });
+  t.mock.timers.tick(86399999);
+  assert.equal(await call.ensureRetentionDeadline(), deadline);
+  await call.alarm();
+  assert.ok(await storage.get("call_state"));
+  t.mock.timers.tick(1);
+  await call.alarm();
+  assert.equal(storage.values.size, 0);
+  assert.equal(closed, true);
+  assert.equal(call.socket, null);
+  assert.deepEqual(call.state, new PiercePhoneCall({ storage }, {}).state);
+});

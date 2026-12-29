@@ -10,7 +10,7 @@ import {
   todayInPacific,
   uncancelledBookingRows
 } from "./cloudflare-booking.mjs";
-import { googleConfigured, sendGmail } from "./cloudflare-google-api.mjs";
+import { recapEmailConfigured, sendPierceRecapEmail } from "./cloudflare-email-service.mjs";
 import { createGuestTakeaway } from "./cloudflare-guest-takeaway.mjs";
 import { queueHubspotSync } from "./cloudflare-hubspot.mjs";
 import { PIERCE_APPROVED_RESOURCES } from "./pierce-approved-resources.mjs";
@@ -327,27 +327,31 @@ async function completeCareer(request, env) {
       email_subject: `${topic} - ${label}`, research_follow_up: null, research_enhanced: false,
       recording_consent: true, calendar_update_consent: false, calendar_update_queued: false,
       email_consent: body.email_consent, email_sent: false, email_queued: false,
-      staging_integrations: { calendar: "disabled", email: googleConfigured(env) ? "configured" : "disabled", research: "disabled", hubspot: "disabled" }
+      staging_integrations: { calendar: "disabled", email: recapEmailConfigured(env) ? "configured" : "disabled", research: "disabled", hubspot: "disabled" }
     };
   });
   if (saved instanceof Response) return saved;
   let emailSent = false;
   let emailQueued = false;
   let emailId = "";
-  if (body.email_consent === true && googleConfigured(env)) {
+  if (body.email_consent === true) {
     emailId = recordId("EML");
     let delivery;
     try {
-      const result = await sendGmail(env, { to: saved.guest.email, subject: saved.email_subject, body: followUpBody(saved) });
+      const result = await sendPierceRecapEmail(env, {
+        to: saved.guest.email,
+        subject: saved.email_subject,
+        body: followUpBody(saved)
+      });
       emailSent = true;
       delivery = { record_type: "email_delivery", email_id: emailId, session_id: saved.session_id,
         booking_request_id: saved.booking_request_id, created_at: new Date().toISOString(), status: "sent",
-        provider_message_id: result.id || "", consent_confirmed: true };
+        provider: result.provider, provider_message_id: result.messageId || "", consent_confirmed: true };
     } catch (error) {
       emailQueued = true;
       delivery = { record_type: "email_delivery", email_id: emailId, session_id: saved.session_id,
         booking_request_id: saved.booking_request_id, created_at: new Date().toISOString(), status: "pending_delivery",
-        delivery_error: error?.reason || "google_email_delivery_failed", consent_confirmed: true };
+        delivery_error: error?.code || "recap_email_delivery_failed", consent_confirmed: true };
     }
     await mutateJsonLines(env.PIERCE_DATA, CAREER_KEY, () => delivery);
   }
